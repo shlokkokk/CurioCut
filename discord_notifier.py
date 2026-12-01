@@ -24,7 +24,9 @@ WEBHOOKS = {
     "ig_posts": os.environ.get("DISCORD_WEBHOOK_IG_POSTS", ""),
     "ig_errors": os.environ.get("DISCORD_WEBHOOK_IG_ERRORS", ""),
     "dms_sent": os.environ.get("DISCORD_WEBHOOK_DMS_SENT", ""),
-    "live_progress": os.environ.get("DISCORD_WEBHOOK_LIVE_PROGRESS", "")
+    "live_progress": os.environ.get("DISCORD_WEBHOOK_LIVE_PROGRESS", ""),
+    "queue_cancels": os.environ.get("DISCORD_WEBHOOK_QUEUE_CANCELS", ""),
+    "cookie_alerts": os.environ.get("DISCORD_WEBHOOK_COOKIE_ALERTS", "")
 }
 
 CHANNELS = {
@@ -37,7 +39,9 @@ CHANNELS = {
     "ig_errors": "1569382586101403768",
     "dms_sent": "1569750975189876858",
     "live_progress": "1569750972975288441",
-    "run_logs": "1571083155803345008"
+    "run_logs": "1571083155803345008",
+    "queue_cancels": "1577309382402777209",
+    "cookie_alerts": "1577309384755646484"
 }
 
 RUN_LOGS_CHANNEL_ID = CHANNELS["run_logs"]
@@ -289,6 +293,34 @@ def notify_alert(title, details, severity="warning", button_label=None, button_u
         components = make_action_row([make_button(button_label, button_url)])
     return send_embed("alerts", embed, components=components)
 
+def notify_queue_cancel(title, details, color=0x38BDF8, button_label=None, button_url=None):
+    """Posts Queue Janitor check/cancellation updates to #queue-cancels."""
+    embed = {
+        "title": title,
+        "description": details,
+        "color": color,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "footer": {"text": "CurioCut Queue Janitor"}
+    }
+    components = None
+    if button_label and button_url:
+        components = make_action_row([make_button(button_label, button_url)])
+    return send_embed("queue_cancels", embed, components=components)
+
+def notify_cookie_alert(title, details, color=0xEF4444, button_label=None, button_url=None):
+    """Posts session cookie expiry/refresh alerts to #cookie-alerts."""
+    embed = {
+        "title": title,
+        "description": details,
+        "color": color,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "footer": {"text": "CurioCut Cookie Sentinel"}
+    }
+    components = None
+    if button_label and button_url:
+        components = make_action_row([make_button(button_label, button_url)])
+    return send_embed("cookie_alerts", embed, components=components)
+
 def notify_long_run_alert(elapsed_seconds, kernel_url=None, account=None, slot=None, phase=None, title=None):
     """Sends a Quota Guardian health check alert to Discord #alerts with Open Kaggle & Stop buttons."""
     hrs = elapsed_seconds / 3600.0
@@ -329,6 +361,34 @@ def notify_long_run_alert(elapsed_seconds, kernel_url=None, account=None, slot=N
     
     components = make_action_row(buttons)
     return send_embed("alerts", embed, components=components)
+
+def notify_queue_cancel(title, details, color=0x38BDF8, button_label=None, button_url=None):
+    """Posts Queue Janitor check/cancellation updates to #queue-cancels."""
+    embed = {
+        "title": title,
+        "description": details,
+        "color": color,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "footer": {"text": "CurioCut Queue Janitor"}
+    }
+    components = None
+    if button_label and button_url:
+        components = make_action_row([make_button(button_label, button_url)])
+    return send_embed("queue_cancels", embed, components=components)
+
+def notify_cookie_alert(title, details, color=0xEF4444, button_label=None, button_url=None):
+    """Posts session cookie expiry/refresh alerts to #cookie-alerts."""
+    embed = {
+        "title": title,
+        "description": details,
+        "color": color,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "footer": {"text": "CurioCut Cookie Sentinel"}
+    }
+    components = None
+    if button_label and button_url:
+        components = make_action_row([make_button(button_label, button_url)])
+    return send_embed("cookie_alerts", embed, components=components)
 
 def notify_error(context, error_msg, stack_trace=None, button_label=None, button_url=None):
     """Sends diagnostic errors to #errors with direct access button."""

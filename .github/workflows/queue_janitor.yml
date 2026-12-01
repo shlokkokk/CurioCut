@@ -1,0 +1,51 @@
+name: Kaggle Queue Janitor
+
+on:
+  schedule:
+    - cron: '0 */2 * * *' # Checks every 2 hours for orphaned Kaggle GPU queues
+  workflow_dispatch:
+    inputs:
+      max_queue_hours:
+        description: "Cancel if queued for at least N hours"
+        required: false
+        default: "2.0"
+
+jobs:
+  check-and-cancel-stuck-queues:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies & Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright python-dotenv
+          playwright install chromium
+
+      - name: Run Kaggle Queue Janitor
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_USERNAME_2: ${{ secrets.KAGGLE_USERNAME_2 }}
+          KAGGLE_API_TOKEN_2: ${{ secrets.KAGGLE_API_TOKEN_2 }}
+          KAGGLE_USERNAME_3: ${{ secrets.KAGGLE_USERNAME_3 }}
+          KAGGLE_API_TOKEN_3: ${{ secrets.KAGGLE_API_TOKEN_3 }}
+          KAGGLE_USERNAME_4: ${{ secrets.KAGGLE_USERNAME_4 }}
+          KAGGLE_API_TOKEN_4: ${{ secrets.KAGGLE_API_TOKEN_4 }}
+          KAGGLE_COOKIES_JSON: ${{ secrets.KAGGLE_COOKIES_JSON }}
+          DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
+          DISCORD_WEBHOOK_QUEUE_CANCELS: ${{ secrets.DISCORD_WEBHOOK_QUEUE_CANCELS }}
+          DISCORD_WEBHOOK_COOKIE_ALERTS: ${{ secrets.DISCORD_WEBHOOK_COOKIE_ALERTS }}
+          MAX_QUEUE_HOURS: ${{ github.event.inputs.max_queue_hours || '2.0' }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python kaggle_queue_janitor.py
