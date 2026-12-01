@@ -191,8 +191,8 @@ def _worker_background_heartbeat():
             pass
 
         now = time.time()
-        # Stream log chunks every 60s (keeps Cloudflare KV writes minimal while staying real-time)
-        if now - last_relay_push >= 60:
+        # Stream log chunks every 180s (3m) to keep Cloudflare KV writes well under daily free quota
+        if now - last_relay_push >= 180:
             _flush_logs_to_relay()
             last_relay_push = now
 
