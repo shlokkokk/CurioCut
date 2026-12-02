@@ -421,6 +421,143 @@ export function createDynamicTopicProp(lineOrType, scriptContext = {}, idx = 0, 
     return g;
   }
 
+  if (propType === 'twin_card') {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 280;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 512, 280);
+    grad.addColorStop(0, '#091E16');
+    grad.addColorStop(1, '#1A0B2E');
+    ctx.fillStyle = grad;
+    ctx.roundRect(10, 10, 492, 260, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#1DB954';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#1DB954';
+    ctx.font = 'bold 22px Inter, sans-serif';
+    ctx.fillText('◈ SPOTIFY WRAPPED 2026 · AUDIO TWIN', 32, 52);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 36px Inter, sans-serif';
+    ctx.fillText('SCORPIO · AGE 22', 32, 108);
+
+    ctx.fillStyle = '#A7F3D0';
+    ctx.font = 'bold 24px Inter, sans-serif';
+    ctx.fillText('📍 Near London  ·  🌙 Late Night', 32, 156);
+    ctx.fillText('📅 Joined Spotify: July 2021', 32, 198);
+
+    ctx.fillStyle = 'rgba(239,68,68,0.22)';
+    ctx.roundRect(32, 218, 448, 36, 10);
+    ctx.fill();
+    ctx.fillStyle = '#FCA5A5';
+    ctx.font = 'bold 20px Inter, sans-serif';
+    ctx.fillText('🔒 NO MESSAGE BUTTON ON SPOTIFY', 48, 243);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.96, 0.52),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+    );
+    mesh.position.set(0, 1.24, 0.22);
+    g.add(mesh);
+    return g;
+  }
+
+  if (propType === 'twin_globe') {
+    const globe = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 24, 24),
+      new THREE.MeshStandardMaterial({ color: '#0F172A', wireframe: true, emissive: '#1DB954', emissiveIntensity: 0.7 })
+    );
+    globe.position.set(0, 1.24, 0.20);
+    g.add(globe);
+
+    const arc = new THREE.Mesh(
+      new THREE.TorusGeometry(0.40, 0.015, 12, 48),
+      new THREE.MeshBasicMaterial({ color: '#00F0FF' })
+    );
+    arc.position.copy(globe.position);
+    arc.rotation.set(0.6, 0.4, 0.2);
+    g.add(arc);
+
+    const pinMat = new THREE.MeshBasicMaterial({ color: '#1DB954' });
+    const pin1 = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 12), pinMat);
+    const pin2 = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 12), new THREE.MeshBasicMaterial({ color: '#FF2A85' }));
+    pin1.position.set(-0.24, 1.38, 0.36);
+    pin2.position.set(0.24, 1.12, 0.36);
+    g.add(pin1);
+    g.add(pin2);
+    return g;
+  }
+
+  if (propType === 'match_meter') {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 240;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#0F172A';
+    ctx.roundRect(10, 10, 492, 220, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#00F0FF';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#00F0FF';
+    ctx.font = 'bold 22px Inter, sans-serif';
+    ctx.fillText('5-CLUE TWIN MATCHER', 34, 52);
+
+    ctx.fillStyle = '#1DB954';
+    ctx.font = '900 56px Inter, sans-serif';
+    ctx.fillText('98% MATCH', 34, 122);
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = 'bold 21px Inter, sans-serif';
+    ctx.fillText('✓ City   ✓ Age   ✓ Zodiac   ✓ Time   ✓ Join', 34, 174);
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '18px Inter, sans-serif';
+    ctx.fillText('600M listeners narrowed to 1 match', 34, 206);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.94, 0.44),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+    );
+    mesh.position.set(0, 1.24, 0.22);
+    g.add(mesh);
+    return g;
+  }
+
+  if (propType === 'twin_lock') {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 220;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#0F172A';
+    ctx.roundRect(10, 10, 492, 200, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#10B981';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#10B981';
+    ctx.font = 'bold 22px Inter, sans-serif';
+    ctx.fillText('MUTUAL ACCEPTANCE ONLY', 36, 54);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 38px Inter, sans-serif';
+    ctx.fillText('🔓 HANDLE UNLOCKED', 36, 114);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = 'bold 24px Inter, sans-serif';
+    ctx.fillText('IG / Discord shared only if both accept', 36, 166);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.92, 0.40),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+    );
+    mesh.position.set(0, 1.24, 0.22);
+    g.add(mesh);
+    return g;
+  }
+
   // Default clean floating card fallback - compact, hovering cleanly at chest level between characters
   const c = document.createElement('canvas');
   c.width = 512; c.height = 200;

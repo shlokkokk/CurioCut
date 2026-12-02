@@ -458,9 +458,107 @@ export function buildCtaHoloCard(line, scriptContext) {
 }
 
 /** Master Dynamic Topic Prop Selector */
+export function buildAudioTwinHolo(line, scriptContext) {
+  const g = new THREE.Group();
+  g.position.set(0, 1.75, 0.0);
+
+  const ptype = (line.prop || '').toLowerCase();
+  if (ptype === 'twin_globe') {
+    const globe = new THREE.Mesh(
+      new THREE.SphereGeometry(0.38, 24, 24),
+      new THREE.MeshStandardMaterial({ color: '#0B132B', wireframe: true, emissive: '#1DB954', emissiveIntensity: 0.75 })
+    );
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.48, 0.018, 12, 48),
+      new THREE.MeshBasicMaterial({ color: '#00F0FF' })
+    );
+    ring.rotation.set(0.7, 0.4, 0.2);
+    g.add(globe);
+    g.add(ring);
+    g.update = (t) => {
+      globe.rotation.y = t * 0.9;
+      ring.rotation.z = t * 0.6;
+      g.position.y = 1.75 + Math.sin(t * 2.5) * 0.04;
+    };
+    return g;
+  }
+
+  const c = document.createElement('canvas');
+  c.width = 768; c.height = 420;
+  const ctx = c.getContext('2d');
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const panel = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.36, 0.74),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })
+  );
+  g.add(panel);
+
+  g.update = (t) => {
+    ctx.clearRect(0, 0, 768, 420);
+    const grad = ctx.createLinearGradient(0, 0, 768, 420);
+    grad.addColorStop(0, 'rgba(9, 30, 22, 0.94)');
+    grad.addColorStop(1, 'rgba(22, 12, 42, 0.94)');
+    ctx.fillStyle = grad;
+    ctx.roundRect(10, 10, 748, 400, 24);
+    ctx.fill();
+    ctx.strokeStyle = ptype === 'match_meter' ? '#00F0FF' : '#1DB954';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    if (ptype === 'match_meter') {
+      ctx.fillStyle = '#00F0FF';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText('◈ 5-CLUE AUDIO TWIN MATCHER', 40, 68);
+      ctx.fillStyle = '#1DB954';
+      ctx.font = '900 84px Inter, sans-serif';
+      ctx.fillText('98% MATCH', 40, 185);
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText('✓ City   ✓ Age   ✓ Zodiac   ✓ Time   ✓ Join', 40, 265);
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '24px Inter, sans-serif';
+      ctx.fillText('Private until both people accept', 40, 325);
+    } else if (ptype === 'twin_lock') {
+      ctx.fillStyle = '#10B981';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText('◈ MUTUAL CONNECTION ONLY', 40, 72);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 56px Inter, sans-serif';
+      ctx.fillText('🔓 HANDLE UNLOCKED', 40, 180);
+      ctx.fillStyle = '#38BDF8';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText('IG / Discord stays hidden until mutual accept', 40, 270);
+    } else {
+      ctx.fillStyle = '#1DB954';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText('◈ SPOTIFY WRAPPED 2026 · AUDIO TWIN', 40, 68);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 48px Inter, sans-serif';
+      ctx.fillText('SCORPIO · AGE 22', 40, 145);
+      ctx.fillStyle = '#A7F3D0';
+      ctx.font = 'bold 30px Inter, sans-serif';
+      ctx.fillText('📍 Near London   ·   🌙 Late Night', 40, 215);
+      ctx.fillText('📅 Joined Spotify: July 2021', 40, 265);
+      ctx.fillStyle = '#FCA5A5';
+      ctx.font = 'bold 26px Inter, sans-serif';
+      ctx.fillText('🔒 ZERO WAY TO MESSAGE THEM ON SPOTIFY', 40, 345);
+    }
+    tex.needsUpdate = true;
+    panel.position.y = Math.sin(t * 2.6) * 0.04;
+    panel.rotation.y = Math.sin(t * 1.3) * 0.05;
+  };
+  return g;
+}
+
 export function createDynamicTopicProp(line, scriptContext, index, isLast) {
   if (isLast) {
     return buildCtaHoloCard(line, scriptContext);
+  }
+
+  const ptype = (line.prop || '').toLowerCase();
+  if (['twin_card', 'twin_globe', 'match_meter', 'twin_lock'].includes(ptype)) {
+    return buildAudioTwinHolo(line, scriptContext);
   }
 
   const h = (line.header || '').toUpperCase();

@@ -158,8 +158,16 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
     print("="*70 + "\n")
 
     history_file = WORKSPACE / "history.json"
+    campaign_script = None
 
-    if style == "town-rule":
+    try:
+        from audiotwin_campaign import is_campaign_active, generate_campaign_script
+        if is_campaign_active() and (not topic or topic == "auto"):
+            campaign_script, style = generate_campaign_script(style)
+    except Exception as camp_err:
+        print(f"Notice: AudioTwin campaign check: {camp_err}")
+
+    if style == "town-rule" and not campaign_script:
         # Dedicated Blender 3D Roblox-style Town Rule Storytelling Engine
         out_dir = WORKSPACE / "town_rule" / "renders"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -260,7 +268,9 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
         from generate_script import generate_script
         script_data = None
 
-    if style != "town-rule":
+    if campaign_script:
+        script_data = campaign_script
+    elif style != "town-rule":
         if topic and topic != "auto":
             # Topic explicitly provided: classify style if not forced
             if not style or style in ["auto", "classic"]:
@@ -465,7 +475,15 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
             percent=90,
             details=f"Publishing {file_size_mb:.1f} MB vertical short to YouTube Shorts & Instagram Reels..."
         )
-        if style in ["claude-desk", "dev-studio"]:
+        if script_data.get("campaign") == "audiotwin":
+            cta = (script_data.get("cta_keyword") or "TWIN").strip()
+            desc = (
+                f"Follow & comment '{cta}' for the direct link in your DMs!\n\n"
+                f"{title}\n\n"
+                f"Find your Spotify Wrapped 2026 Audio Twin using the 5 clues on your card.\n\n"
+                f"#spotifywrapped #spotifywrapped2026 #audiotwin #spotify #music #viral #reels #shorts #curiocut"
+            )
+        elif style in ["claude-desk", "dev-studio"]:
             cta = (script_data.get("cta_keyword") or "TOOL").strip()
             raw_res_url = str(script_data.get("resource_url") or "").strip()
             has_res_url = raw_res_url.startswith(("http://", "https://"))
@@ -517,11 +535,15 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
                 print("\n  >> Uploading to YouTube Shorts...")
                 from youtube_uploader import upload_short
                 yt_kw = str(script_data.get("cta_keyword") or "").strip().upper()
-                yt_first_cmt = (
-                    f"Grab the repo & setup prompt for {yt_kw} (plus all our drops): https://curiocut.pages.dev"
-                    if (style in ["claude-desk", "dev-studio"] and yt_kw)
-                    else "All tools, repos & setup guides in one place: https://curiocut.pages.dev"
-                )
+                if script_data.get("campaign") == "audiotwin":
+                    camp_url = str(script_data.get("resource_url") or "https://audiotwin-spotify.vercel.app/").strip()
+                    yt_first_cmt = f"Find your Spotify Wrapped 2026 Audio Twin here: {camp_url}"
+                else:
+                    yt_first_cmt = (
+                        f"Grab the repo & setup prompt for {yt_kw} (plus all our drops): https://curiocut.pages.dev"
+                        if (style in ["claude-desk", "dev-studio"] and yt_kw)
+                        else "All tools, repos & setup guides in one place: https://curiocut.pages.dev"
+                    )
                 v_id, v_url = upload_short(
                     str(output_mp4),
                     title=title,
@@ -555,7 +577,8 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
             try:
                 print("\n  >> Uploading to Instagram Reels...")
                 from instagram_uploader import upload_reel
-                is_tech = style in ["claude-desk", "dev-studio"]
+                is_campaign = script_data.get("campaign") == "audiotwin"
+                is_tech = is_campaign or (style in ["claude-desk", "dev-studio"])
                 raw_url = str(script_data.get("resource_url") or "").strip()
                 valid_url = raw_url if raw_url.startswith(("http://", "https://")) else ""
                 has_tech_dm = is_tech and bool(valid_url)
