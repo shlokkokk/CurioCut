@@ -78,24 +78,15 @@ def _save_campaign_history(title, angle_id, style):
 
 
 def pick_next_style_and_angle():
-    hist = _load_history()
-    used_styles = [h.get("style") for h in hist if h.get("style") in CAMPAIGN_STYLES]
-    if used_styles:
-        last_s = used_styles[-1]
-        style = CAMPAIGN_STYLES[(CAMPAIGN_STYLES.index(last_s) + 1) % len(CAMPAIGN_STYLES)]
-    else:
-        style = CAMPAIGN_STYLES[0]
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    # Stateless slot bucket (0 = morning <09 UTC, 1 = afternoon 09-13 UTC, 2 = evening >=14 UTC)
+    # Ensures stateless Kaggle containers never repeat the same style or angle across daily slots.
+    slot_bucket = 0 if now.hour < 9 else (1 if now.hour < 14 else 2)
+    run_slot_index = now.timetuple().tm_yday * 3 + slot_bucket
 
-    used_topics = {str(h.get("topic", "")) for h in hist}
-    chosen = None
-    for aid, premise in AUDIOTWIN_ANGLES:
-        if f"audiotwin:{aid}" not in used_topics:
-            chosen = (aid, premise)
-            break
-    if not chosen:
-        idx = len(hist) % len(AUDIOTWIN_ANGLES)
-        chosen = AUDIOTWIN_ANGLES[idx]
-
+    style = CAMPAIGN_STYLES[run_slot_index % len(CAMPAIGN_STYLES)]
+    chosen = AUDIOTWIN_ANGLES[run_slot_index % len(AUDIOTWIN_ANGLES)]
     return style, chosen[0], chosen[1]
 
 
