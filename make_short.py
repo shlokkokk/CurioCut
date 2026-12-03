@@ -268,10 +268,10 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
         from generate_script import generate_script
         script_data = None
 
-    if campaign_script:
-        script_data = campaign_script
-    elif style != "town-rule":
-        if topic and topic != "auto":
+    if style != "town-rule":
+        if campaign_script:
+            script_data = campaign_script
+        elif topic and topic != "auto":
             # Topic explicitly provided: classify style if not forced
             if not style or style in ["auto", "classic"]:
                 style = classify_style_for_story(topic)
