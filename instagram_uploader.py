@@ -75,7 +75,25 @@ def upload_to_temp_host(video_path):
     except Exception as e:
         print(f"  Litterbox upload note: {e}")
 
-    # Strategy 2: Uguu.se (3 hour auto-delete fallback)
+    # Strategy 2: tmpfiles.org (60 min auto-delete, reliable CDN)
+    cmd_tmp = [
+        "curl.exe" if os.name == 'nt' else "curl",
+        "-s", "-F", f"file=@{str(v_path)}",
+        "https://tmpfiles.org/api/v1/upload"
+    ]
+    try:
+        res = subprocess.run(cmd_tmp, capture_output=True, text=True, timeout=180)
+        data = json.loads(res.stdout)
+        raw_url = (data.get("data") or {}).get("url", "")
+        if raw_url.startswith("http"):
+            # Convert https://tmpfiles.org/1234/file.mp4 -> https://tmpfiles.org/dl/1234/file.mp4
+            dl_url = raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1) if "/dl/" not in raw_url else raw_url
+            print(f"  Ingest URL ready (tmpfiles): {dl_url}")
+            return dl_url
+    except Exception as e:
+        print(f"  tmpfiles.org fallback note: {e}")
+
+    # Strategy 3: Uguu.se (3 hour auto-delete fallback)
     cmd_uguu = [
         "curl.exe" if os.name == 'nt' else "curl",
         "-s", "-F", f"files[]=@{str(v_path)}",
@@ -86,12 +104,65 @@ def upload_to_temp_host(video_path):
         data = json.loads(res.stdout)
         if data.get("success") and data.get("files"):
             url = data["files"][0]["url"]
-            print(f"  Ingest URL ready: {url}")
+            print(f"  Ingest URL ready (uguu): {url}")
             return url
     except Exception as e:
         print(f"  Uguu fallback note: {e}")
 
+    # Strategy 4: 0x0.st fallback
+    cmd_0x0 = [
+        "curl.exe" if os.name == 'nt' else "curl",
+        "-s", "-F", f"file=@{str(v_path)}",
+        "https://0x0.st"
+    ]
+    try:
+        res = subprocess.run(cmd_0x0, capture_output=True, text=True, timeout=180)
+        url = res.stdout.strip()
+        if url.startswith("http"):
+            print(f"  Ingest URL ready (0x0.st): {url}")
+            return url
+    except Exception as e:
+        print(f"  0x0.st fallback note: {e}")
+
     raise RuntimeError("Failed to host video for Instagram Reels ingest. Check internet connection.")
+
+
+def upload_resumable_to_meta(video_path, ig_user_id, access_token, caption):
+    """Direct binary Reels upload via Meta rupload.facebook.com (no 3rd-party host needed)."""
+    v_path = Path(video_path).resolve()
+    file_size = v_path.stat().st_size
+    init_url = f"{GRAPH_API_BASE}/{ig_user_id}/media"
+    init_payload = {
+        "media_type": "REELS",
+        "upload_type": "resumable",
+        "caption": caption,
+        "share_to_feed": True,
+        "access_token": access_token,
+    }
+    init_resp = _api_request(init_url, method="POST", data=init_payload)
+    container_id = init_resp.get("id")
+    upload_uri = init_resp.get("uri")
+    if not container_id or not upload_uri:
+        raise RuntimeError(f"Resumable init failed: {init_resp}")
+
+    print(f"  Direct Meta resumable upload ({file_size / (1024*1024):.1f} MB) -> container {container_id}...")
+    video_bytes = v_path.read_bytes()
+    req = urllib.request.Request(
+        upload_uri,
+        data=video_bytes,
+        headers={
+            "Authorization": f"OAuth {access_token}",
+            "offset": "0",
+            "file_size": str(file_size),
+            "Content-Type": "application/octet-stream",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=240) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        if not res.get("success", True) and "debug_info" in res:
+            raise RuntimeError(f"Meta rupload error: {res}")
+    return container_id
 
 def register_reel_edge(media_id, metadata=None, caption="", permalink=""):
     """Automatically registers published Reel comment-to-DM rules in Cloudflare Edge KV."""
@@ -194,26 +265,33 @@ def upload_reel(video_source, caption="New Short by CurioCut", ig_user_id=None, 
     print(f"Account ID: {ig_user_id}")
     print(f"Caption: {caption[:50]}...")
 
-    # Step 1: Ensure we have a public video URL for Meta ingest
-    if str(video_source).startswith("http://") or str(video_source).startswith("https://"):
-        video_url = str(video_source)
-    else:
-        video_url = upload_to_temp_host(video_source)
+    # Step 1 & 2: Prefer Meta direct resumable upload for local MP4s; fallback to temp-host URL
+    container_id = None
+    if not (str(video_source).startswith("http://") or str(video_source).startswith("https://")):
+        try:
+            container_id = upload_resumable_to_meta(video_source, ig_user_id, access_token, caption)
+        except Exception as res_err:
+            print(f"  Direct Meta resumable upload note: {res_err}. Falling back to temp host...")
 
-    # Step 2: Create Reels Container
-    print("Creating Instagram Reels media container...")
-    container_endpoint = f"{GRAPH_API_BASE}/{ig_user_id}/media"
-    container_payload = {
-        "media_type": "REELS",
-        "video_url": video_url,
-        "caption": caption,
-        "access_token": access_token
-    }
-
-    container_resp = _api_request(container_endpoint, method="POST", data=container_payload)
-    container_id = container_resp.get("id")
     if not container_id:
-        raise RuntimeError(f"Failed to create Instagram container: {container_resp}")
+        if str(video_source).startswith("http://") or str(video_source).startswith("https://"):
+            video_url = str(video_source)
+        else:
+            video_url = upload_to_temp_host(video_source)
+
+        print("Creating Instagram Reels media container...")
+        container_endpoint = f"{GRAPH_API_BASE}/{ig_user_id}/media"
+        container_payload = {
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": caption,
+            "access_token": access_token
+        }
+
+        container_resp = _api_request(container_endpoint, method="POST", data=container_payload)
+        container_id = container_resp.get("id")
+        if not container_id:
+            raise RuntimeError(f"Failed to create Instagram container: {container_resp}")
 
     print(f"Container created (ID: {container_id}). Waiting for Meta video processing...")
 
