@@ -607,9 +607,9 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
                         "Which part caught you off guard the most? Follow @curiocutt so tomorrow's story hits your feed.",
                     )
                 ig_desc = (
-                    f"{desc}\n\nAll tools & setup guides: https://curiocut.pages.dev"
-                    if "curiocut.pages.dev" not in desc
-                    else desc
+                    desc
+                    if (is_campaign or "curiocut.pages.dev" in desc)
+                    else f"{desc}\n\nAll tools & setup guides: https://curiocut.pages.dev"
                 )
                 ig_media_id, ig_permalink = upload_reel(
                     str(output_mp4),
