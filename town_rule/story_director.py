@@ -224,12 +224,26 @@ def generate_episode(theme_hint: str = "") -> dict:
     ]
     chosen_genre = theme_hint.strip() or random.choice(genres)
 
-    user_prompt = (
-        f"Create a brand-new original 2-minute viral episode in the style of: {chosen_genre}.\n"
-        f"DO NOT reuse or closely imitate any of these past premises:\n{avoid_str}\n\n"
-        f"Make sure the cast, procedural creatures (if any), environments, and 24-30 shots tell a complete, "
-        f"gripping 4-act story with an unforgettable ending twist."
-    )
+    if theme_hint.strip().lower() in ("audiotwin", "spotify", "wrapped"):
+        user_prompt = (
+            "Create a brand-new original viral 'In this town...' story themed around SPOTIFY WRAPPED 2026 & AUDIO TWIN!\n"
+            "PREMISE: In this town, every December, everyone wakes up with a glowing Audio Twin card showing 5 mysterious clues "
+            "about one stranger across the world who shares their exact music taste (city, age, zodiac, late-night listening time, "
+            "and Spotify join month/year) — and the town's strict rule forbids ever speaking to or finding your twin. "
+            "The protagonist breaks the rule, uses the five clues (via AudioTwin) to match across the world, and unlocks their twin's handle "
+            "only when both accept!\n"
+            "VIBE & LIGHTING: Warm golden_hour / wistful_pastel / blue_hour lighting, gold_particles, suburban_street + house_interior sets.\n"
+            "FINAL LINE RULE: End the final narrator cut naturally with: 'Comment TWIN below and I will DM you the link right now.'\n"
+            f"DO NOT reuse or closely imitate any of these past premises:\n{avoid_str}\n\n"
+            "Make sure the cast and 20-26 shots tell a complete, gripping, heartwarming 4-act micro-movie."
+        )
+    else:
+        user_prompt = (
+            f"Create a brand-new original 2-minute viral episode in the style of: {chosen_genre}.\n"
+            f"DO NOT reuse or closely imitate any of these past premises:\n{avoid_str}\n\n"
+            f"Make sure the cast, procedural creatures (if any), environments, and 24-30 shots tell a complete, "
+            f"gripping 4-act story with an unforgettable ending twist."
+        )
 
     key1 = os.environ.get("GEMINI_API_KEY", "").strip()
     key2 = os.environ.get("GEMINI_API_KEY_BACKUP", "").strip()

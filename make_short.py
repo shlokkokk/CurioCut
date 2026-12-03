@@ -160,14 +160,18 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
     history_file = WORKSPACE / "history.json"
     campaign_script = None
 
+    campaign_active = False
+    campaign_url = "https://audiotwin-spotify.vercel.app/"
     try:
-        from audiotwin_campaign import is_campaign_active, generate_campaign_script
-        if is_campaign_active() and (not topic or topic == "auto"):
+        from audiotwin_campaign import is_campaign_active, generate_campaign_script, get_campaign_url
+        campaign_active = is_campaign_active()
+        campaign_url = get_campaign_url()
+        if campaign_active and style != "town-rule" and (not topic or topic == "auto"):
             campaign_script, style = generate_campaign_script(style)
     except Exception as camp_err:
         print(f"Notice: AudioTwin campaign check: {camp_err}")
 
-    if style == "town-rule" and not campaign_script:
+    if style == "town-rule":
         # Dedicated Blender 3D Roblox-style Town Rule Storytelling Engine
         out_dir = WORKSPACE / "town_rule" / "renders"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -180,6 +184,8 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
         tr_cmd = [PYTHON_EXE, "-u", "-m", "town_rule.run_episode", "--out", str(out_tmp)]
         if topic and topic != "auto":
             tr_cmd.extend(["--theme", topic])
+        elif campaign_active:
+            tr_cmd.extend(["--theme", "audiotwin"])
         if draft:
             tr_cmd.append("--draft")
 
@@ -249,7 +255,16 @@ def build_short(topic=None, style=None, upload=False, privacy="public", draft=Fa
             if output_mp4.exists():
                 output_mp4.unlink()
             out_tmp.rename(output_mp4)
-        script_data = {"title": title, "category": "town_rule"}
+        if campaign_active:
+            script_data = {
+                "title": title,
+                "category": "audiotwin_campaign",
+                "campaign": "audiotwin",
+                "cta_keyword": "TWIN",
+                "resource_url": campaign_url,
+            }
+        else:
+            script_data = {"title": title, "category": "town_rule"}
         file_size_mb = output_mp4.stat().st_size / (1024 * 1024)
         print(f"Render complete: {output_mp4.resolve()} ({file_size_mb:.2f} MB)")
 
