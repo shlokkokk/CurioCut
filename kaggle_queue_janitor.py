@@ -2,7 +2,10 @@ import os
 import re
 import sys
 import json
+import time
 import urllib.request
+import urllib.error
+import urllib.parse
 from datetime import datetime, timezone, timedelta
 
 try:
@@ -41,294 +44,178 @@ def get_kernel_status(user, token):
         return (data.get("status") or "unknown").lower()
 
 
-def parse_cookies_for_playwright(raw_cookie_entry):
-    """Accepts a raw Cookie header string, a key-value dict, or a Cookie-Editor JSON list."""
-    pw_cookies = []
+def build_cookie_header_and_xsrf(raw_cookie_entry):
+    """Normalizes string/dict/Cookie-Editor list into a Cookie header string and unquoted XSRF-TOKEN."""
+    pairs = []
     if isinstance(raw_cookie_entry, list):
         for c in raw_cookie_entry:
             name = c.get("name")
             val = c.get("value")
-            if not name or val is None:
-                continue
-            item = {
-                "name": name,
-                "value": str(val),
-                "path": c.get("path", "/"),
-                "secure": bool(c.get("secure", True)),
-                "httpOnly": bool(c.get("httpOnly", False)),
-            }
-            if name.startswith("__Host-"):
-                item["url"] = "https://www.kaggle.com/"
-                item["secure"] = True
-            else:
-                item["domain"] = c.get("domain", ".kaggle.com")
-            pw_cookies.append(item)
-        return pw_cookies
-
-    if isinstance(raw_cookie_entry, dict):
-        pairs = raw_cookie_entry.items()
+            if name and val is not None:
+                pairs.append((str(name).strip(), str(val).strip()))
+    elif isinstance(raw_cookie_entry, dict):
+        for k, v in raw_cookie_entry.items():
+            if k and v is not None:
+                pairs.append((str(k).strip(), str(v).strip()))
     elif isinstance(raw_cookie_entry, str):
-        pairs = []
         for part in raw_cookie_entry.split(";"):
             part = part.strip()
             if "=" in part:
                 k, v = part.split("=", 1)
                 pairs.append((k.strip(), v.strip()))
-    else:
-        return pw_cookies
 
-    for name, val in pairs:
-        if not name:
-            continue
-        if name.startswith("__Host-"):
-            pw_cookies.append({
-                "name": name,
-                "value": val,
-                "url": "https://www.kaggle.com/",
-                "secure": True,
-                "httpOnly": True,
-            })
-        else:
-            pw_cookies.append({
-                "name": name,
-                "value": val,
-                "domain": ".kaggle.com",
-                "path": "/",
-                "secure": True,
-            })
-    return pw_cookies
+    cookie_header = "; ".join(f"{k}={v}" for k, v in pairs)
+    xsrf = ""
+    for k, v in pairs:
+        if k == "XSRF-TOKEN":
+            xsrf = urllib.parse.unquote(v)
+            break
+    return cookie_header, xsrf
 
 
-def parse_age_hours(text):
-    """Parses Kaggle Active Events age tokens like '21h', '1h 30m', '45m', '2d', '<1m' into hours."""
-    if not text:
-        return None, None
-    low = text.lower()
-    if "just now" in low or "<1m" in low or "< 1m" in low:
-        return 0.01, "<1m"
-
-    matches = re.findall(r"(?:^|\s)(\d+)(d|h|m|s)(?=\s|$)", low)
-    if not matches:
-        return None, None
-
-    total_hours = 0.0
-    labels = []
-    for num_str, unit in matches:
-        val = int(num_str)
-        if unit == "d":
-            total_hours += val * 24.0
-            labels.append(f"{val}d")
-        elif unit == "h":
-            total_hours += float(val)
-            labels.append(f"{val}h")
-        elif unit == "m":
-            total_hours += val / 60.0
-            labels.append(f"{val}m")
-        elif unit == "s":
-            total_hours += val / 3600.0
-            labels.append(f"{val}s")
-    return total_hours, " ".join(labels)
-
-
-def is_loc_visible(loc, timeout_ms=2000):
-    """Safe visibility check compatible across all Playwright Python versions."""
+def call_kaggle_internal(method, payload, cookie_header, xsrf):
+    """Calls Kaggle's internal JSON-RPC endpoint using browser session cookies."""
+    req = urllib.request.Request(
+        f"https://www.kaggle.com/api/i/{method}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Cookie": cookie_header,
+            "X-XSRF-TOKEN": xsrf,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Origin": "https://www.kaggle.com",
+            "Referer": "https://www.kaggle.com/",
+        },
+        method="POST",
+    )
     try:
-        loc.wait_for(state="visible", timeout=timeout_ms)
-        return True
-    except Exception:
-        return False
-
-
-def find_queued_event_card(page):
-    """Finds the smallest DOM container representing the Queued CurioCut GPU Engine Active Event card."""
-    candidates = page.locator("div:has-text('CurioCut GPU Engine'):has-text('Queued')")
-    count = candidates.count()
-    best_loc = None
-    best_len = 999999
-    for i in range(count):
-        cand = candidates.nth(i)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(body) if body.strip() else {}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
         try:
-            txt = cand.inner_text(timeout=1500)
+            return e.code, json.loads(body)
         except Exception:
-            continue
-        low = txt.lower()
-        if "curiocut gpu engine" in low and "queued" in low and len(txt) < 600:
-            if len(txt) < best_len:
-                best_len = len(txt)
-                best_loc = cand
-    return best_loc
+            return e.code, {"raw": body[:300]}
+
+
+def format_age_hours(hours):
+    total_mins = max(0, int(round(hours * 60)))
+    h, m = divmod(total_mins, 60)
+    if h > 0:
+        return f"{h}h {m}m"
+    return f"{m}m"
 
 
 def inspect_and_cancel_if_stuck(user, token, raw_cookies):
-    from playwright.sync_api import sync_playwright
+    cookie_header, xsrf = build_cookie_header_and_xsrf(raw_cookies)
+    if not cookie_header or not xsrf:
+        print(f"  [{user}] No valid cookies / XSRF-TOKEN found.")
+        return "invalid"
 
-    pw_cookies = parse_cookies_for_playwright(raw_cookies)
-    if not pw_cookies:
-        print(f"  [{user}] No valid cookies found.")
-        return
-
+    now_utc = datetime.now(timezone.utc)
     now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
     kernel_url = f"https://www.kaggle.com/code/{user}/{KERNEL_SLUG}"
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 1366, "height": 900})
-        context.add_cookies(pw_cookies)
-        page = context.new_page()
+    # 1. Verify session cookie is still authenticated
+    st_code, user_data = call_kaggle_internal("users.UsersService/GetCurrentUser", {}, cookie_header, xsrf)
+    if st_code != 200 or not user_data.get("userName"):
+        print(f"  [{user}] Session cookie expired or not logged in! (GetCurrentUser HTTP {st_code})")
+        try:
+            from discord_notifier import notify_cookie_alert
+            notify_cookie_alert(
+                title=f"Session Cookie Expired ({user})",
+                details=(
+                    f"• **Checked At:** `{now_ist}`\n"
+                    f"• **Account:** `{user}`\n"
+                    f"• **Status:** `Expired / Signed Out (HTTP {st_code})`\n"
+                    f"Please refresh `{user}` cookies in `KAGGLE_COOKIES_JSON`."
+                ),
+                button_label=f"Open {user} on Kaggle",
+                button_url=kernel_url,
+            )
+        except Exception as ex:
+            print(f"  [{user}] Cookie alert notice: {ex}")
+        return "expired"
+
+    # 2. List active kernel sessions directly via Kaggle internal API
+    sess_code, sess_data = call_kaggle_internal("kernels.KernelsService/ListKernelSessions", {}, cookie_header, xsrf)
+    if sess_code != 200:
+        print(f"  [{user}] ListKernelSessions failed (HTTP {sess_code}): {sess_data}")
+        return "error"
+
+    sessions = sess_data.get("sessions") or []
+    matching = [
+        s for s in sessions
+        if (s.get("type") or "").upper() == "BATCH"
+        and "curiocut" in (s.get("title") or "").lower()
+    ]
+    if not matching:
+        print(f"  [{user}] No active BATCH CurioCut session found in ListKernelSessions (total={len(sessions)}).")
+        return "none"
+
+    did_cancel_any = False
+    for s in matching:
+        run_id = s.get("kernelRunId")
+        ver_num = s.get("versionNumber")
+        version_str = f"v{ver_num}" if ver_num is not None else "unknown version"
+        created_raw = s.get("dateCreated") or ""
+        try:
+            created_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+        except Exception:
+            print(f"  [{user}] Could not parse dateCreated={created_raw!r} for {version_str}; skipping.")
+            continue
+
+        age_hours = (now_utc - created_dt).total_seconds() / 3600.0
+        age_label = format_age_hours(age_hours)
+        print(f"  [{user}] Active BATCH session -> {version_str} (runId={run_id}) | Age: {age_label}")
+
+        if age_hours < MAX_QUEUE_HOURS:
+            print(f"  [{user}] {version_str} queued for {age_label} (< {MAX_QUEUE_HOURS:g}h threshold). Leaving active.")
+            continue
+
+        # Final race-condition guard: re-verify via Kaggle public API right before cancelling
+        live_st = get_kernel_status(user, token)
+        if live_st != "queued":
+            print(f"  [{user}] Safety abort: status changed to '{live_st}' before cancel!")
+            continue
+
+        print(f"  [{user}] Cancelling stuck {version_str} (runId={run_id}, age={age_label} >= {MAX_QUEUE_HOURS:g}h)...")
+        c_code, c_resp = call_kaggle_internal(
+            "kernels.KernelsService/CancelKernelSession",
+            {"kernelSessionId": run_id},
+            cookie_header,
+            xsrf,
+        )
+        if c_code != 200:
+            print(f"  [{user}] CancelKernelSession failed (HTTP {c_code}): {c_resp}")
+            continue
+
+        time.sleep(3)
+        new_status = get_kernel_status(user, token)
+        print(f"  [{user}] Post-cancel Kaggle API status: {new_status}")
+        did_cancel_any = True
 
         try:
-            home_url = "https://www.kaggle.com/"
-            print(f"  [{user}] Opening {home_url} ...")
-            page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
-            # Wait for React SPA & Active Events bar to hydrate
-            is_loc_visible(page.locator("text=/Active Event|CurioCut GPU Engine/i").first, 12000)
-            page.wait_for_timeout(2000)
+            from discord_notifier import notify_queue_cancel
+            notify_queue_cancel(
+                title=f"Cancelled Stuck Queue ({user})",
+                details=(
+                    f"• **Checked At:** `{now_ist}`\n"
+                    f"• **Account:** `{user}`\n"
+                    f"• **Version:** `{version_str}`\n"
+                    f"• **Time in Queue:** `{age_label}` (threshold: `{MAX_QUEUE_HOURS:g}h`)\n"
+                    f"• **Action:** `Cancelled` (API status now: `{new_status.upper()}`)"
+                ),
+                color=0x10B981 if new_status != "queued" else 0xF59E0B,
+                button_label=f"Open {user} on Kaggle",
+                button_url=kernel_url,
+            )
+        except Exception as ex:
+            print(f"  [{user}] Discord notification notice: {ex}")
 
-            # Check if cookie expired (redirected to login or Sign In button shown)
-            if "/account/login" in page.url or is_loc_visible(page.locator("button:has-text('Sign In'), a:has-text('Sign In')").first, 2000):
-                print(f"  [{user}] Session cookie expired or not logged in!")
-                try:
-                    from discord_notifier import notify_cookie_alert
-                    notify_cookie_alert(
-                        title=f"Session Cookie Expired ({user})",
-                        details=(
-                            f"• **Checked At:** `{now_ist}`\n"
-                            f"• **Account:** `{user}`\n"
-                            f"• **Status:** `Expired / Signed Out`\n"
-                            f"Please refresh `KAGGLE_COOKIES_JSON` in GitHub Secrets."
-                        ),
-                        button_label=f"Open {user} on Kaggle",
-                        button_url=kernel_url,
-                    )
-                except Exception:
-                    pass
-                return
-
-            # Ensure Active Events drawer is visible / expanded
-            active_event_toggle = page.locator("text=/Active Event/i").first
-            if is_loc_visible(active_event_toggle, 5000):
-                if not find_queued_event_card(page):
-                    try:
-                        active_event_toggle.click(timeout=3000)
-                        page.wait_for_timeout(1500)
-                    except Exception:
-                        pass
-
-            card_loc = find_queued_event_card(page)
-            if not card_loc:
-                # Fallback: also try the kernel page directly
-                page.goto(kernel_url, wait_until="domcontentloaded", timeout=45000)
-                is_loc_visible(page.locator("text=/Active Event|Queued/i").first, 8000)
-                page.wait_for_timeout(1500)
-                ae2 = page.locator("text=/Active Event/i").first
-                if is_loc_visible(ae2, 3000) and not find_queued_event_card(page):
-                    try:
-                        ae2.click(timeout=2000)
-                        page.wait_for_timeout(1500)
-                    except Exception:
-                        pass
-                card_loc = find_queued_event_card(page)
-
-            if not card_loc:
-                ae_dbg = ""
-                try:
-                    ae_dbg = page.locator("text=/Active Event/i").first.inner_text(timeout=1000)
-                except Exception:
-                    pass
-                print(f"  [{user}] No 'Queued' Active Event card found (url={page.url}, active_bar={ae_dbg!r}).")
-                return
-
-            card_text = card_loc.inner_text(timeout=3000)
-            low_card = card_text.lower()
-            if "running" in low_card or "queued" not in low_card:
-                print(f"  [{user}] Safety abort: card is no longer purely Queued ({card_text!r}).")
-                return
-
-            ver_match = re.search(r"Version\s*#?(\d+)", card_text, re.IGNORECASE)
-            version_str = f"v{ver_match.group(1)}" if ver_match else "unknown version"
-            age_hours, age_label = parse_age_hours(card_text)
-
-            print(f"  [{user}] Active Event -> {version_str} | Queued age: {age_label or 'unknown'}")
-
-            if age_hours is None:
-                print(f"  [{user}] Could not determine exact queue age from DOM; skipping cancel to stay safe.")
-                return
-
-            if age_hours < MAX_QUEUE_HOURS:
-                print(f"  [{user}] Queued for {age_label} (< {MAX_QUEUE_HOURS:g}h threshold). Leaving active.")
-                return
-
-            # Final race-condition guard: re-verify via Kaggle API right before clicking Cancel
-            live_st = get_kernel_status(user, token)
-            if live_st != "queued":
-                print(f"  [{user}] Safety abort: status changed to '{live_st}' before cancel!")
-                return
-
-            print(f"  [{user}] Queued for {age_label} (>= {MAX_QUEUE_HOURS:g}h). Clicking Cancel...")
-
-            # Click the three-dots menu button strictly inside this exact card
-            btns = card_loc.locator("button")
-            if btns.count() == 0:
-                print(f"  [{user}] Could not find '...' menu button inside Active Event card.")
-                return
-
-            btns.last.click(timeout=3000)
-            page.wait_for_timeout(1000)
-
-            # Click Cancel / Stop menu item
-            cancel_clicked = False
-            for cancel_text in ["Cancel Run", "Cancel", "Stop Session", "Stop"]:
-                item = page.locator(
-                    f"[role='menuitem']:has-text('{cancel_text}'), "
-                    f"[role='menu'] button:has-text('{cancel_text}'), "
-                    f"[role='menu'] li:has-text('{cancel_text}'), "
-                    f"ul li:has-text('{cancel_text}')"
-                ).first
-                if is_loc_visible(item, 2000):
-                    item.click(timeout=3000)
-                    cancel_clicked = True
-                    page.wait_for_timeout(1500)
-                    break
-
-            if not cancel_clicked:
-                print(f"  [{user}] Menu opened, but no Cancel/Stop option was found.")
-                return
-
-            # Handle optional confirmation modal
-            for confirm_text in ["Cancel Run", "Confirm", "Yes", "Stop"]:
-                cbtn = page.locator(f"[role='dialog'] button:has-text('{confirm_text}')").first
-                if is_loc_visible(cbtn, 1500):
-                    cbtn.click(timeout=2000)
-                    page.wait_for_timeout(2000)
-                    break
-
-            # Verify via API status
-            page.wait_for_timeout(3000)
-            new_status = get_kernel_status(user, token)
-            print(f"  [{user}] Post-cancel Kaggle API status: {new_status}")
-
-            try:
-                from discord_notifier import notify_queue_cancel
-                notify_queue_cancel(
-                    title=f"Cancelled Stuck Queue ({user})",
-                    details=(
-                        f"• **Checked At:** `{now_ist}`\n"
-                        f"• **Account:** `{user}`\n"
-                        f"• **Version:** `{version_str}`\n"
-                        f"• **Time in Queue:** `{age_label}` (threshold: `{MAX_QUEUE_HOURS:g}h`)\n"
-                        f"• **Action:** `Cancelled` (API status now: `{new_status.upper()}`)"
-                    ),
-                    color=0x10B981 if new_status != "queued" else 0xF59E0B,
-                    button_label=f"Open {user} on Kaggle",
-                    button_url=kernel_url,
-                )
-            except Exception as ex:
-                print(f"  [{user}] Discord notification notice: {ex}")
-            return True
-
-        finally:
-            browser.close()
-    return False
+    return "cancelled" if did_cancel_any else "active_under_threshold"
 
 
 def main():
@@ -387,6 +274,7 @@ def main():
             print(f"  Notice: Heartbeat dispatch: {ex}")
         return
 
+    expired_accounts = []
     for acc in queued_accounts:
         user = acc["user"]
         raw_c = cookies_map.get(user)
@@ -394,23 +282,33 @@ def main():
             print(f"  [{user}] Queued, but no cookie found in KAGGLE_COOKIES_JSON.")
             continue
         try:
-            did_cancel = inspect_and_cancel_if_stuck(user, acc["token"], raw_c)
-            if did_cancel:
+            outcome = inspect_and_cancel_if_stuck(user, acc["token"], raw_c)
+            if outcome == "cancelled":
                 cancelled_count += 1
+            elif outcome == "expired":
+                expired_accounts.append(user)
         except Exception as e:
-            print(f"  [{user}] Browser janitor error: {e}")
+            print(f"  [{user}] Janitor error: {e}")
 
     if cancelled_count == 0:
+        if expired_accounts:
+            result_line = f"`0 cancelled` ({len(expired_accounts)} expired cookies: {', '.join(expired_accounts)} — see `#cookie-alerts`)"
+            title_line = "Queue Check Complete — Cookie Refresh Needed"
+            color_val = 0xF59E0B
+        else:
+            result_line = f"`0 cancelled` (any queued jobs are `< {MAX_QUEUE_HOURS:g}h`)"
+            title_line = "Queue Check Complete — No Stuck Queues"
+            color_val = 0x64748B
         try:
             from discord_notifier import notify_queue_cancel
             notify_queue_cancel(
-                title="Queue Check Complete — No Stuck Queues",
+                title=title_line,
                 details=(
                     f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Result:** `0 cancelled` (any queued jobs are `< {MAX_QUEUE_HOURS:g}h`)\n\n"
+                    f"• **Result:** {result_line}\n\n"
                     f"**Account Status:**\n" + "\n".join(status_lines)
                 ),
-                color=0x64748B,
+                color=color_val,
             )
         except Exception as ex:
             print(f"  Notice: Heartbeat dispatch: {ex}")
