@@ -151,7 +151,8 @@ def find_queued_event_card(page):
             txt = cand.inner_text(timeout=1500)
         except Exception:
             continue
-        if "CurioCut GPU Engine" in txt and "Queued" in txt and len(txt) < 350:
+        low = txt.lower()
+        if "curiocut gpu engine" in low and "queued" in low and len(txt) < 600:
             if len(txt) < best_len:
                 best_len = len(txt)
                 best_loc = cand
@@ -176,9 +177,12 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
         page = context.new_page()
 
         try:
-            print(f"  [{user}] Opening {kernel_url} ...")
-            page.goto(kernel_url, wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(5000)
+            home_url = "https://www.kaggle.com/"
+            print(f"  [{user}] Opening {home_url} ...")
+            page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+            # Wait for React SPA & Active Events bar to hydrate
+            is_loc_visible(page.locator("text=/Active Event|CurioCut GPU Engine/i").first, 12000)
+            page.wait_for_timeout(2000)
 
             # Check if cookie expired (redirected to login or Sign In button shown)
             if "/account/login" in page.url or is_loc_visible(page.locator("button:has-text('Sign In'), a:has-text('Sign In')").first, 2000):
@@ -202,17 +206,36 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
 
             # Ensure Active Events drawer is visible / expanded
             active_event_toggle = page.locator("text=/Active Event/i").first
-            if is_loc_visible(active_event_toggle, 4000):
+            if is_loc_visible(active_event_toggle, 5000):
                 if not find_queued_event_card(page):
                     try:
-                        active_event_toggle.click(timeout=2000)
+                        active_event_toggle.click(timeout=3000)
                         page.wait_for_timeout(1500)
                     except Exception:
                         pass
 
             card_loc = find_queued_event_card(page)
             if not card_loc:
-                print(f"  [{user}] No 'Queued' Active Event card found (may have started running or cleared).")
+                # Fallback: also try the kernel page directly
+                page.goto(kernel_url, wait_until="domcontentloaded", timeout=45000)
+                is_loc_visible(page.locator("text=/Active Event|Queued/i").first, 8000)
+                page.wait_for_timeout(1500)
+                ae2 = page.locator("text=/Active Event/i").first
+                if is_loc_visible(ae2, 3000) and not find_queued_event_card(page):
+                    try:
+                        ae2.click(timeout=2000)
+                        page.wait_for_timeout(1500)
+                    except Exception:
+                        pass
+                card_loc = find_queued_event_card(page)
+
+            if not card_loc:
+                ae_dbg = ""
+                try:
+                    ae_dbg = page.locator("text=/Active Event/i").first.inner_text(timeout=1000)
+                except Exception:
+                    pass
+                print(f"  [{user}] No 'Queued' Active Event card found (url={page.url}, active_bar={ae_dbg!r}).")
                 return
 
             card_text = card_loc.inner_text(timeout=3000)
