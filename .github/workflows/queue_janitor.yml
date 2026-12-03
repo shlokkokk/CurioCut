@@ -25,11 +25,10 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
-      - name: Install Dependencies & Playwright Chromium
+      - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install playwright python-dotenv
-          playwright install chromium
+          pip install pynacl python-dotenv
 
       - name: Run Kaggle Queue Janitor
         env:
@@ -42,6 +41,7 @@ jobs:
           KAGGLE_USERNAME_4: ${{ secrets.KAGGLE_USERNAME_4 }}
           KAGGLE_API_TOKEN_4: ${{ secrets.KAGGLE_API_TOKEN_4 }}
           KAGGLE_COOKIES_JSON: ${{ secrets.KAGGLE_COOKIES_JSON }}
+          GH_SECRETS_PAT: ${{ secrets.GH_SECRETS_PAT }}
           DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
           DISCORD_WEBHOOK_QUEUE_CANCELS: ${{ secrets.DISCORD_WEBHOOK_QUEUE_CANCELS }}
           DISCORD_WEBHOOK_COOKIE_ALERTS: ${{ secrets.DISCORD_WEBHOOK_COOKIE_ALERTS }}

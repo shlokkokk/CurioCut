@@ -3,6 +3,7 @@ import re
 import sys
 import json
 import time
+import base64
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -44,33 +45,141 @@ def get_kernel_status(user, token):
         return (data.get("status") or "unknown").lower()
 
 
-def build_cookie_header_and_xsrf(raw_cookie_entry):
-    """Normalizes string/dict/Cookie-Editor list into a Cookie header string and unquoted XSRF-TOKEN."""
-    pairs = []
+def parse_cookie_dict(raw_cookie_entry):
+    """Normalizes string/dict/Cookie-Editor list into an ordered dict of name -> value."""
+    cookies = {}
     if isinstance(raw_cookie_entry, list):
         for c in raw_cookie_entry:
             name = c.get("name")
             val = c.get("value")
             if name and val is not None:
-                pairs.append((str(name).strip(), str(val).strip()))
+                cookies[str(name).strip()] = str(val).strip()
     elif isinstance(raw_cookie_entry, dict):
         for k, v in raw_cookie_entry.items():
             if k and v is not None:
-                pairs.append((str(k).strip(), str(v).strip()))
+                cookies[str(k).strip()] = str(v).strip()
     elif isinstance(raw_cookie_entry, str):
         for part in raw_cookie_entry.split(";"):
             part = part.strip()
             if "=" in part:
                 k, v = part.split("=", 1)
-                pairs.append((k.strip(), v.strip()))
+                cookies[k.strip()] = v.strip()
+    return cookies
 
-    cookie_header = "; ".join(f"{k}={v}" for k, v in pairs)
-    xsrf = ""
-    for k, v in pairs:
-        if k == "XSRF-TOKEN":
-            xsrf = urllib.parse.unquote(v)
-            break
+
+def format_cookie_header_and_xsrf(cookie_dict):
+    cookie_header = "; ".join(f"{k}={v}" for k, v in cookie_dict.items())
+    xsrf = urllib.parse.unquote(cookie_dict.get("XSRF-TOKEN", ""))
     return cookie_header, xsrf
+
+
+def merge_set_cookies(cookie_dict, set_cookie_headers):
+    """Merges Set-Cookie response headers into cookie_dict and returns list of changed cookie names."""
+    changed = []
+    for hdr in set_cookie_headers or []:
+        first_part = hdr.split(";", 1)[0].strip()
+        if "=" not in first_part:
+            continue
+        k, v = first_part.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if not k or not v:
+            continue
+        if cookie_dict.get(k) != v:
+            cookie_dict[k] = v
+            changed.append(k)
+    return changed
+
+
+def refresh_kaggle_session_cookies(user, raw_cookies):
+    """Hits kaggle.com to slide/refresh cookies, verifies auth, and returns (is_ok, updated_str, changed_keys)."""
+    cookie_dict = parse_cookie_dict(raw_cookies)
+    cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
+    if not cookie_header or not xsrf:
+        return False, None, []
+
+    changed = []
+    try:
+        req = urllib.request.Request(
+            "https://www.kaggle.com/",
+            headers={
+                "Cookie": cookie_header,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            changed.extend(merge_set_cookies(cookie_dict, resp.headers.get_all("Set-Cookie")))
+    except Exception as e:
+        print(f"  [{user}] Keep-alive GET / notice: {e}")
+
+    cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
+    st_code, user_data = call_kaggle_internal("users.UsersService/GetCurrentUser", {}, cookie_header, xsrf)
+    if st_code != 200 or not user_data.get("userName"):
+        now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
+        kernel_url = f"https://www.kaggle.com/code/{user}/{KERNEL_SLUG}"
+        print(f"  [{user}] Session cookie expired or not logged in! (GetCurrentUser HTTP {st_code})")
+        try:
+            from discord_notifier import notify_cookie_alert
+            notify_cookie_alert(
+                title=f"Session Cookie Expired ({user})",
+                details=(
+                    f"• **Checked At:** `{now_ist}`\n"
+                    f"• **Account:** `{user}`\n"
+                    f"• **Status:** `Expired / Signed Out (HTTP {st_code})`\n"
+                    f"Please refresh `{user}` cookies in `KAGGLE_COOKIES_JSON`."
+                ),
+                button_label=f"Open {user} on Kaggle",
+                button_url=kernel_url,
+            )
+        except Exception as ex:
+            print(f"  [{user}] Cookie alert notice: {ex}")
+        return False, None, []
+
+    return True, "; ".join(f"{k}={v}" for k, v in cookie_dict.items()), changed
+
+
+def sync_cookies_secret_to_github(cookies_map):
+    """Encrypts and updates KAGGLE_COOKIES_JSON in GitHub Actions Secrets when GH_SECRETS_PAT is set."""
+    pat = os.environ.get("GH_SECRETS_PAT", "").strip()
+    if not pat:
+        return False
+    repo = os.environ.get("GITHUB_REPOSITORY", "shlokkokk/CurioCut").strip()
+    try:
+        from nacl import encoding, public
+    except ImportError:
+        print("  [SECRET SYNC] pynacl not installed; skipping KAGGLE_COOKIES_JSON sync.")
+        return False
+
+    headers = {
+        "Authorization": f"Bearer {pat}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "CurioCut-Janitor/1.0",
+        "Content-Type": "application/json",
+    }
+    try:
+        pk_req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/actions/secrets/public-key",
+            headers=headers,
+        )
+        with urllib.request.urlopen(pk_req, timeout=15) as r:
+            pk_data = json.loads(r.read().decode("utf-8"))
+
+        pub_key = public.PublicKey(pk_data["key"].encode("utf-8"), encoding.Base64Encoder())
+        encrypted = base64.b64encode(
+            public.SealedBox(pub_key).encrypt(json.dumps(cookies_map).encode("utf-8"))
+        ).decode("utf-8")
+
+        put_req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/actions/secrets/KAGGLE_COOKIES_JSON",
+            data=json.dumps({"encrypted_value": encrypted, "key_id": pk_data["key_id"]}).encode("utf-8"),
+            headers=headers,
+            method="PUT",
+        )
+        with urllib.request.urlopen(put_req, timeout=15) as r:
+            print(f"  [SECRET SYNC] Updated KAGGLE_COOKIES_JSON in GitHub Secrets (HTTP {r.status}).")
+            return True
+    except Exception as e:
+        print(f"  [SECRET SYNC] Failed to update KAGGLE_COOKIES_JSON: {e}")
+        return False
 
 
 def call_kaggle_internal(method, payload, cookie_header, xsrf):
@@ -109,7 +218,8 @@ def format_age_hours(hours):
 
 
 def inspect_and_cancel_if_stuck(user, token, raw_cookies):
-    cookie_header, xsrf = build_cookie_header_and_xsrf(raw_cookies)
+    cookie_dict = parse_cookie_dict(raw_cookies)
+    cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
     if not cookie_header or not xsrf:
         print(f"  [{user}] No valid cookies / XSRF-TOKEN found.")
         return "invalid"
@@ -118,28 +228,7 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
     now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
     kernel_url = f"https://www.kaggle.com/code/{user}/{KERNEL_SLUG}"
 
-    # 1. Verify session cookie is still authenticated
-    st_code, user_data = call_kaggle_internal("users.UsersService/GetCurrentUser", {}, cookie_header, xsrf)
-    if st_code != 200 or not user_data.get("userName"):
-        print(f"  [{user}] Session cookie expired or not logged in! (GetCurrentUser HTTP {st_code})")
-        try:
-            from discord_notifier import notify_cookie_alert
-            notify_cookie_alert(
-                title=f"Session Cookie Expired ({user})",
-                details=(
-                    f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Account:** `{user}`\n"
-                    f"• **Status:** `Expired / Signed Out (HTTP {st_code})`\n"
-                    f"Please refresh `{user}` cookies in `KAGGLE_COOKIES_JSON`."
-                ),
-                button_label=f"Open {user} on Kaggle",
-                button_url=kernel_url,
-            )
-        except Exception as ex:
-            print(f"  [{user}] Cookie alert notice: {ex}")
-        return "expired"
-
-    # 2. List active kernel sessions directly via Kaggle internal API
+    # List active kernel sessions directly via Kaggle internal API
     sess_code, sess_data = call_kaggle_internal("kernels.KernelsService/ListKernelSessions", {}, cookie_header, xsrf)
     if sess_code != 200:
         print(f"  [{user}] ListKernelSessions failed (HTTP {sess_code}): {sess_data}")
@@ -257,6 +346,25 @@ def main():
             print(f"  - {user}: status check error ({e})")
             status_lines.append(f"  • `{user}` — `ERROR`")
 
+    # Keep-alive & sliding cookie refresh for all configured accounts
+    expired_accounts = []
+    any_cookie_changed = False
+    for acc in pool:
+        user = acc["user"]
+        raw_c = cookies_map.get(user)
+        if not raw_c:
+            continue
+        is_ok, updated_str, changed_keys = refresh_kaggle_session_cookies(user, raw_c)
+        if not is_ok:
+            expired_accounts.append(user)
+        elif updated_str and changed_keys:
+            cookies_map[user] = updated_str
+            any_cookie_changed = True
+            print(f"  [{user}] Refreshed cookies: {', '.join(changed_keys)}")
+
+    if any_cookie_changed:
+        sync_cookies_secret_to_github(cookies_map)
+
     if not queued_accounts:
         print("[QUEUE JANITOR] No accounts are queued. Exiting cleanly.")
         try:
@@ -274,9 +382,10 @@ def main():
             print(f"  Notice: Heartbeat dispatch: {ex}")
         return
 
-    expired_accounts = []
     for acc in queued_accounts:
         user = acc["user"]
+        if user in expired_accounts:
+            continue
         raw_c = cookies_map.get(user)
         if not raw_c:
             print(f"  [{user}] Queued, but no cookie found in KAGGLE_COOKIES_JSON.")
@@ -285,8 +394,6 @@ def main():
             outcome = inspect_and_cancel_if_stuck(user, acc["token"], raw_c)
             if outcome == "cancelled":
                 cancelled_count += 1
-            elif outcome == "expired":
-                expired_accounts.append(user)
         except Exception as e:
             print(f"  [{user}] Janitor error: {e}")
 
