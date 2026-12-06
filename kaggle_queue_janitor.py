@@ -91,11 +91,11 @@ def merge_set_cookies(cookie_dict, set_cookie_headers):
 
 
 def refresh_kaggle_session_cookies(user, raw_cookies):
-    """Hits kaggle.com to slide/refresh cookies, verifies auth, and returns (is_ok, updated_str, changed_keys)."""
+    """Hits kaggle.com to slide/refresh cookies, verifies auth, and returns (is_ok, updated_str, changed_keys, err_code)."""
     cookie_dict = parse_cookie_dict(raw_cookies)
     cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
     if not cookie_header or not xsrf:
-        return False, None, []
+        return False, None, [], "missing_cookie"
 
     changed = []
     try:
@@ -114,27 +114,10 @@ def refresh_kaggle_session_cookies(user, raw_cookies):
     cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
     st_code, user_data = call_kaggle_internal("users.UsersService/GetCurrentUser", {}, cookie_header, xsrf)
     if st_code != 200 or not user_data.get("userName"):
-        now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
-        kernel_url = f"https://www.kaggle.com/code/{user}/{KERNEL_SLUG}"
         print(f"  [{user}] Session cookie expired or not logged in! (GetCurrentUser HTTP {st_code})")
-        try:
-            from discord_notifier import notify_cookie_alert
-            notify_cookie_alert(
-                title=f"Session Cookie Expired ({user})",
-                details=(
-                    f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Account:** `{user}`\n"
-                    f"• **Status:** `Expired / Signed Out (HTTP {st_code})`\n"
-                    f"Please refresh `{user}` cookies in `KAGGLE_COOKIES_JSON`."
-                ),
-                button_label=f"Open {user} on Kaggle",
-                button_url=kernel_url,
-            )
-        except Exception as ex:
-            print(f"  [{user}] Cookie alert notice: {ex}")
-        return False, None, []
+        return False, None, [], f"HTTP {st_code}"
 
-    return True, "; ".join(f"{k}={v}" for k, v in cookie_dict.items()), changed
+    return True, "; ".join(f"{k}={v}" for k, v in cookie_dict.items()), changed, None
 
 
 def sync_cookies_secret_to_github(cookies_map):
@@ -222,17 +205,16 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
     cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
     if not cookie_header or not xsrf:
         print(f"  [{user}] No valid cookies / XSRF-TOKEN found.")
-        return "invalid"
+        return "invalid", [], None
 
     now_utc = datetime.now(timezone.utc)
-    now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
     kernel_url = f"https://www.kaggle.com/code/{user}/{KERNEL_SLUG}"
 
     # List active kernel sessions directly via Kaggle internal API
     sess_code, sess_data = call_kaggle_internal("kernels.KernelsService/ListKernelSessions", {}, cookie_header, xsrf)
     if sess_code != 200:
         print(f"  [{user}] ListKernelSessions failed (HTTP {sess_code}): {sess_data}")
-        return "error"
+        return "error", [], None
 
     sessions = sess_data.get("sessions") or []
     matching = [
@@ -242,9 +224,10 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
     ]
     if not matching:
         print(f"  [{user}] No active BATCH CurioCut session found in ListKernelSessions (total={len(sessions)}).")
-        return "none"
+        return "none", [], None
 
-    did_cancel_any = False
+    cancelled_runs = []
+    latest_status = None
     for s in matching:
         run_id = s.get("kernelRunId")
         ver_num = s.get("versionNumber")
@@ -268,6 +251,7 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
         live_st = get_kernel_status(user, token)
         if live_st != "queued":
             print(f"  [{user}] Safety abort: status changed to '{live_st}' before cancel!")
+            latest_status = live_st
             continue
 
         print(f"  [{user}] Cancelling stuck {version_str} (runId={run_id}, age={age_label} >= {MAX_QUEUE_HOURS:g}h)...")
@@ -284,27 +268,27 @@ def inspect_and_cancel_if_stuck(user, token, raw_cookies):
         time.sleep(3)
         new_status = get_kernel_status(user, token)
         print(f"  [{user}] Post-cancel Kaggle API status: {new_status}")
-        did_cancel_any = True
+        latest_status = new_status
+        cancelled_runs.append({
+            "user": user,
+            "version": version_str,
+            "age": age_label,
+            "new_status": new_status,
+            "url": kernel_url,
+        })
 
-        try:
-            from discord_notifier import notify_queue_cancel
-            notify_queue_cancel(
-                title=f"Cancelled Stuck Queue ({user})",
-                details=(
-                    f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Account:** `{user}`\n"
-                    f"• **Version:** `{version_str}`\n"
-                    f"• **Time in Queue:** `{age_label}` (threshold: `{MAX_QUEUE_HOURS:g}h`)\n"
-                    f"• **Action:** `Cancelled` (API status now: `{new_status.upper()}`)"
-                ),
-                color=0x10B981 if new_status != "queued" else 0xF59E0B,
-                button_label=f"Open {user} on Kaggle",
-                button_url=kernel_url,
-            )
-        except Exception as ex:
-            print(f"  [{user}] Discord notification notice: {ex}")
+    return ("cancelled" if cancelled_runs else "active_under_threshold"), cancelled_runs, latest_status
 
-    return "cancelled" if did_cancel_any else "active_under_threshold"
+
+def format_status_badge(st):
+    mapping = {
+        "running": "`RUNNING`",
+        "queued": "`QUEUED`",
+        "complete": "`IDLE · Complete`",
+        "cancelacknowledged": "`IDLE · Cancelled`",
+        "error": "`IDLE · Last Failed`",
+    }
+    return mapping.get((st or "").lower(), f"`{(st or 'UNKNOWN').upper()}`")
 
 
 def main():
@@ -324,101 +308,143 @@ def main():
     now_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %I:%M %p IST")
     print(f"[QUEUE JANITOR] Running check at {now_ist} (threshold: {MAX_QUEUE_HOURS:g}h)")
 
+    account_states = {}
     queued_accounts = []
-    status_lines = []
-    cancelled_count = 0
     for acc in pool:
         user = acc["user"]
         try:
             st = get_kernel_status(user, acc["token"])
             print(f"  - {user}: {st.upper()}")
-            st_labels = {
-                "complete": "IDLE (Complete)",
-                "cancelacknowledged": "IDLE (Cancelled)",
-                "error": "IDLE (Last Failed)",
-                "running": "RUNNING",
-                "queued": "QUEUED",
-            }
-            status_lines.append(f"  • `{user}` — `{st_labels.get(st, st.upper())}`")
+            account_states[user] = st
             if st == "queued":
                 queued_accounts.append(acc)
         except Exception as e:
             print(f"  - {user}: status check error ({e})")
-            status_lines.append(f"  • `{user}` — `ERROR`")
+            account_states[user] = "error"
 
     # Keep-alive & sliding cookie refresh for all configured accounts
     expired_accounts = []
     any_cookie_changed = False
+    valid_cookie_count = 0
     for acc in pool:
         user = acc["user"]
         raw_c = cookies_map.get(user)
         if not raw_c:
+            expired_accounts.append((user, "missing"))
             continue
-        is_ok, updated_str, changed_keys = refresh_kaggle_session_cookies(user, raw_c)
+        is_ok, updated_str, changed_keys, err_code = refresh_kaggle_session_cookies(user, raw_c)
         if not is_ok:
-            expired_accounts.append(user)
-        elif updated_str and changed_keys:
-            cookies_map[user] = updated_str
-            any_cookie_changed = True
-            print(f"  [{user}] Refreshed cookies: {', '.join(changed_keys)}")
+            expired_accounts.append((user, err_code or "expired"))
+        else:
+            valid_cookie_count += 1
+            if updated_str and changed_keys:
+                cookies_map[user] = updated_str
+                any_cookie_changed = True
+                print(f"  [{user}] Refreshed cookies: {', '.join(changed_keys)}")
 
+    synced_secret = False
     if any_cookie_changed:
-        sync_cookies_secret_to_github(cookies_map)
+        synced_secret = sync_cookies_secret_to_github(cookies_map)
 
-    if not queued_accounts:
-        print("[QUEUE JANITOR] No accounts are queued. Exiting cleanly.")
+    if expired_accounts:
         try:
-            from discord_notifier import notify_queue_cancel
-            notify_queue_cancel(
-                title="Queue Check Complete — All Clear",
+            from discord_notifier import notify_cookie_alert
+            exp_lines = [
+                f"• [**`{u}`**](https://www.kaggle.com/code/{u}/{KERNEL_SLUG}) — `{reason}`"
+                for u, reason in expired_accounts
+            ]
+            notify_cookie_alert(
+                title=f"Kaggle Cookie Refresh Needed ({len(expired_accounts)}/{len(pool)})",
                 details=(
-                    f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Result:** `0 queued` (nothing to cancel)\n\n"
-                    f"**Account Status:**\n" + "\n".join(status_lines)
+                    f"> **Checked:** `{now_ist}`\n"
+                    f"> **Valid Sessions:** `{valid_cookie_count}/{len(pool)}`\n\n"
+                    f"### Expired / Missing Cookies\n"
+                    + "\n".join(exp_lines)
+                    + "\n\n-# Refresh affected accounts in `KAGGLE_COOKIES_JSON` to restore auto-cancel."
                 ),
-                color=0x64748B,
             )
         except Exception as ex:
-            print(f"  Notice: Heartbeat dispatch: {ex}")
-        return
+            print(f"  Notice: Consolidated cookie alert error: {ex}")
 
+    expired_names = {u for u, _ in expired_accounts}
+    all_cancelled_runs = []
     for acc in queued_accounts:
         user = acc["user"]
-        if user in expired_accounts:
+        if user in expired_names:
             continue
         raw_c = cookies_map.get(user)
         if not raw_c:
-            print(f"  [{user}] Queued, but no cookie found in KAGGLE_COOKIES_JSON.")
             continue
         try:
-            outcome = inspect_and_cancel_if_stuck(user, acc["token"], raw_c)
-            if outcome == "cancelled":
-                cancelled_count += 1
+            outcome, runs, post_st = inspect_and_cancel_if_stuck(user, acc["token"], raw_c)
+            if runs:
+                all_cancelled_runs.extend(runs)
+            if post_st:
+                account_states[user] = post_st
         except Exception as e:
             print(f"  [{user}] Janitor error: {e}")
 
-    if cancelled_count == 0:
-        if expired_accounts:
-            result_line = f"`0 cancelled` ({len(expired_accounts)} expired cookies: {', '.join(expired_accounts)} — see `#cookie-alerts`)"
-            title_line = "Queue Check Complete — Cookie Refresh Needed"
-            color_val = 0xF59E0B
-        else:
-            result_line = f"`0 cancelled` (any queued jobs are `< {MAX_QUEUE_HOURS:g}h`)"
-            title_line = "Queue Check Complete — No Stuck Queues"
-            color_val = 0x64748B
-        try:
-            from discord_notifier import notify_queue_cancel
-            notify_queue_cancel(
-                title=title_line,
-                details=(
-                    f"• **Checked At:** `{now_ist}`\n"
-                    f"• **Result:** {result_line}\n\n"
-                    f"**Account Status:**\n" + "\n".join(status_lines)
-                ),
-                color=color_val,
-            )
-        except Exception as ex:
-            print(f"  Notice: Heartbeat dispatch: {ex}")
+    cookie_summary = f"`{valid_cookie_count}/{len(pool)} valid`"
+    if synced_secret:
+        cookie_summary += " • `synced`"
+
+    pool_lines = [
+        f"• [**`{acc['user']}`**](https://www.kaggle.com/code/{acc['user']}/{KERNEL_SLUG})  —  {format_status_badge(account_states.get(acc['user']))}"
+        for acc in pool
+    ]
+
+    if all_cancelled_runs:
+        title_line = f"Queue Janitor — Cancelled {len(all_cancelled_runs)} Stuck Run{'s' if len(all_cancelled_runs) != 1 else ''}"
+        color_val = 0x10B981
+        cancel_lines = [
+            f"• [**`{r['user']}`**]({r['url']})  `{r['version']}`  •  queued `{r['age']}`  →  `{r['new_status'].upper()}`"
+            for r in all_cancelled_runs
+        ]
+        body = (
+            f"> **Checked:** `{now_ist}`\n"
+            f"> **Threshold:** `{MAX_QUEUE_HOURS:g}h`  •  **Cookies:** {cookie_summary}\n\n"
+            f"### Cancelled Runs\n"
+            + "\n".join(cancel_lines)
+            + "\n\n### Pool Overview\n"
+            + "\n".join(pool_lines)
+        )
+    elif expired_accounts:
+        title_line = "Queue Janitor — Cookie Refresh Needed"
+        color_val = 0xF59E0B
+        exp_list = ", ".join(f"`{u}`" for u, _ in expired_accounts)
+        body = (
+            f"> **Checked:** `{now_ist}`\n"
+            f"> **Threshold:** `{MAX_QUEUE_HOURS:g}h`  •  **Cookies:** {cookie_summary}\n"
+            f"> **Action:** `0 cancelled` ({exp_list} expired — see `#cookie-alerts`)\n\n"
+            f"### Pool Overview\n"
+            + "\n".join(pool_lines)
+        )
+    elif not queued_accounts:
+        title_line = "Queue Janitor — All Clear"
+        color_val = 0x64748B
+        body = (
+            f"> **Checked:** `{now_ist}`\n"
+            f"> **Threshold:** `{MAX_QUEUE_HOURS:g}h`  •  **Cookies:** {cookie_summary}\n"
+            f"> **Result:** `0 queued` — nothing to cancel\n\n"
+            f"### Pool Overview\n"
+            + "\n".join(pool_lines)
+        )
+    else:
+        title_line = "Queue Janitor — No Stuck Queues"
+        color_val = 0x64748B
+        body = (
+            f"> **Checked:** `{now_ist}`\n"
+            f"> **Threshold:** `{MAX_QUEUE_HOURS:g}h`  •  **Cookies:** {cookie_summary}\n"
+            f"> **Result:** `0 cancelled` (active queues are `< {MAX_QUEUE_HOURS:g}h`)\n\n"
+            f"### Pool Overview\n"
+            + "\n".join(pool_lines)
+        )
+
+    try:
+        from discord_notifier import notify_queue_cancel
+        notify_queue_cancel(title=title_line, details=body, color=color_val)
+    except Exception as ex:
+        print(f"  Notice: Heartbeat dispatch: {ex}")
 
 
 if __name__ == "__main__":
