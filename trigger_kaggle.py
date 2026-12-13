@@ -148,9 +148,17 @@ def notify_account_failover(old_user, new_user, reason):
     try:
         from discord_notifier import notify_alert
         new_url = get_kernel_url(new_user)
+        old_url = get_kernel_url(old_user)
         notify_alert(
-            title="Kaggle Multi-Account Failover Activated",
-            details=f"Account `{old_user}` reached limit: **{reason}**.\nAuto-rotating to standby account `{new_user}` ({current_account_idx + 1}/{len(KAGGLE_POOL)} in pool).",
+            title="Kaggle Multi-Account Failover",
+            details=(
+                f"> **From:** [`{old_user}`]({old_url})  →  **To:** [`{new_user}`]({new_url})\n"
+                f"> **Pool Position:** `{current_account_idx + 1}/{len(KAGGLE_POOL)}`\n\n"
+                f"### Trigger\n"
+                f"• **Reason:** {reason}\n"
+                f"• **Cleanup:** Cancelled queued run on `{old_user}` before rotating\n\n"
+                f"-# Dispatching fresh run onto `{new_user}` now."
+            ),
             severity="warning",
             button_label=f"View {new_user} on Kaggle",
             button_url=new_url
@@ -355,17 +363,20 @@ def push_kernel(enable_gpu=True):
             try:
                 from discord_notifier import notify_engine
                 role_str = "Daily Lead" if current_account_idx == 0 else f"Failover Standby #{current_account_idx}"
+                hw_label = "NVIDIA Tesla T4 GPU" if "GPU" in mode_str else "Cloud CPU (4-Core)"
+                ver_label = f"v{v_num}" if v_num else "Latest"
                 notify_engine(
-                    title=f"GPU Cloud Engine Dispatched -> `{user}`",
-                    description=f"CurioCut dispatched **{secrets_to_pass['CURIO_SLOT'].upper()}** to Kaggle GPU runner.\n**Selected Account**: `{user}` ({role_str}, {current_account_idx + 1}/{len(KAGGLE_POOL)} in pool)\n\n[Open Kaggle Execution v{v_num}]({latest_kernel_url})",
-                    fields=[
-                        {"name": "Selected Account", "value": f"`{user}` ({role_str})", "inline": True},
-                        {"name": "Slot", "value": secrets_to_pass["CURIO_SLOT"].upper(), "inline": True},
-                        {"name": "Hardware", "value": "NVIDIA GPU (T4/P100)" if "GPU" in mode_str else "Cloud CPU", "inline": True},
-                        {"name": "Kernel Version", "value": f"Version #{v_num}" if v_num else "Latest", "inline": True}
-                    ],
+                    title=f"Cloud Engine Dispatched -> {user}",
+                    description=(
+                        f"> **Slot:** `{secrets_to_pass['CURIO_SLOT'].upper()}`  •  **Hardware:** `{hw_label}`\n"
+                        f"> **Version:** `{ver_label}`  •  **Pool:** `{current_account_idx + 1}/{len(KAGGLE_POOL)}`\n\n"
+                        f"### Execution Target\n"
+                        f"• **Account:** [**`{user}`**]({latest_kernel_url}) (`{role_str}`)\n"
+                        f"• **Status:** `QUEUED` (pre-push cleanup applied)\n\n"
+                        f"-# Live progress updates in `#run-logs` once the container boots."
+                    ),
                     color=0x38BDF8,
-                    button_label=f"View {user} on Kaggle (v{v_num})" if v_num else f"View {user} on Kaggle",
+                    button_label=f"View {user} on Kaggle ({ver_label})" if v_num else f"View {user} on Kaggle",
                     button_url=latest_kernel_url
                 )
             except Exception:
@@ -599,10 +610,12 @@ def main():
                 notify_alert(
                     title=f"ABNORMAL RUN: 4.5 Hours Elapsed ({acc_name})",
                     details=(
-                        f"Job `{slot_name.upper()}` on `{acc_name}` has been running for **4.5 hours**.\n"
-                        f"• **Phase:** `{phase_label}`\n"
-                        f"• **Log Idle:** `{idle_min} min` since last output\n"
-                        f"If this is not an active Blender render, cancel it on Kaggle or hit Emergency Stop in #panel."
+                        f"> **Account:** [`{acc_name}`]({latest_kernel_url})  •  **Slot:** `{slot_name.upper()}`\n"
+                        f"> **Elapsed:** `4h 30m`  •  **Log Idle:** `{idle_min}m`\n\n"
+                        f"### Diagnostics\n"
+                        f"• **Current Phase:** `{phase_label}`\n"
+                        f"• **Risk:** Unusually long runtime for a single short\n\n"
+                        f"-# If this is not an active Blender render, stop it on Kaggle or hit Emergency Stop in `#panel`."
                     ),
                     severity="warning",
                     button_label="Inspect Hung Kaggle Run",
@@ -625,10 +638,12 @@ def main():
                 notify_alert(
                     title=f"STALE / HUNG JOB ({acc_name})",
                     details=(
-                        f"Worker output on `{acc_name}` (`{slot_name.upper()}`) has had **zero new logs for {idle_min} minutes**.\n"
+                        f"> **Account:** [`{acc_name}`]({latest_kernel_url})  •  **Slot:** `{slot_name.upper()}`\n"
+                        f"> **Silent For:** `{idle_min}m`  •  **Total Elapsed:** `{elapsed // 60}m`\n\n"
+                        f"### Diagnostics\n"
                         f"• **Stuck Phase:** `{phase_label}`\n"
-                        f"• **Total Elapsed:** `{elapsed // 60} min`\n"
-                        f"High confidence this container is hung. Stop it on Kaggle or click Emergency Stop in #panel."
+                        f"• **Status:** Zero new log output detected\n\n"
+                        f"-# High confidence this container is hung. Stop it on Kaggle or click Emergency Stop in `#panel`."
                     ),
                     severity="warning",
                     button_label="Open Hung Kaggle Run",
@@ -718,10 +733,14 @@ def main():
                             acc_name = get_current_account()["user"]
                             slot_name = secrets_to_pass.get("CURIO_SLOT", "auto")
                             notify_alert(
-                                title=f"GPU ALLOCATION MISSED — Booted on CPU ({acc_name})",
+                                title=f"GPU ALLOCATION MISSED ({acc_name})",
                                 details=(
-                                    f"Job `{slot_name.upper()}` requested GPU on `{acc_name}`, but Kaggle booted the container on **CPU** instead.\n"
-                                    f"The job will continue on CPU (slower render), or you can hit Emergency Stop in #panel."
+                                    f"> **Account:** [`{acc_name}`]({latest_kernel_url})  •  **Slot:** `{slot_name.upper()}`\n"
+                                    f"> **Requested:** `NVIDIA Tesla T4`  •  **Booted On:** `CPU`\n\n"
+                                    f"### Impact\n"
+                                    f"• Kaggle silently downgraded this container to CPU\n"
+                                    f"• Render will continue on CPU (slower than GPU)\n\n"
+                                    f"-# Hit Emergency Stop in `#panel` if you prefer to abort."
                                 ),
                                 severity="warning",
                                 button_label="Open Kaggle Run",
@@ -758,8 +777,15 @@ def main():
                         try:
                             from discord_notifier import notify_alert
                             notify_alert(
-                                title="All GPU Queues Congested - Fallback Activated",
-                                details="All accounts in the GPU pool reached 30m queue wait ceiling. Cancelled queued GPU run and falling back to CPU mode (4-Core / High-Speed).",
+                                title="All GPU Queues Congested — CPU Fallback",
+                                details=(
+                                    f"> **Pool Checked:** `{len(KAGGLE_POOL)}/{len(KAGGLE_POOL)} accounts`\n"
+                                    f"> **Wait Ceiling:** `30m per account`  •  **Fallback:** `Cloud CPU (4-Core)`\n\n"
+                                    f"### Action Taken\n"
+                                    f"• Cancelled queued GPU run on [`{user}`]({get_kernel_url(user)})\n"
+                                    f"• Dispatched clean CPU fallback onto `{user}`\n\n"
+                                    f"-# CPU container should boot promptly with no queued GPU run ahead of it."
+                                ),
                                 severity="warning"
                             )
                         except Exception:
