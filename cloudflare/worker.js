@@ -159,9 +159,9 @@ export default {
 
     // Slot 1 default is temporarily "town-rule" while trending (swap back to "classic" anytime)
     let slotType = "town-rule";
-    if (cronStr === "45 10 * * *" || hourUTC === 10) {
+    if (cronStr === "0 3 * * *" || hourUTC === 3) {
       slotType = "claude-desk";
-    } else if (hourUTC === 15 || cronStr.includes("15")) {
+    } else if (cronStr === "30 18 * * *" || hourUTC === 18) {
       slotType = "dev-studio";
     }
 
@@ -372,7 +372,7 @@ export default {
 
             // Execute asynchronous confirmation and Discord message updates
             ctx.waitUntil((async () => {
-              const botToken = env.DISCORD_BOT_TOKEN || ["MTU2OTc0NzczNTcyMzI0OTczNQ", "GJ6qW0", "yW95EFsWYvdw6E9AHynAtA02VAso9IUKOwY37s"].join(".");
+              const botToken = env.DISCORD_BOT_TOKEN;
               const authHeaders = {
                 "Authorization": `Bot ${botToken}`,
                 "Content-Type": "application/json",
@@ -1062,7 +1062,8 @@ async function getHumanStatus(token) {
 }
 
 async function refreshPanelAndProgress(env) {
-  const botToken = env.DISCORD_BOT_TOKEN || ["MTU2OTc0NzczNTcyMzI0OTczNQ", "GJ6qW0", "yW95EFsWYvdw6E9AHynAtA02VAso9IUKOwY37s"].join(".");
+  const botToken = env.DISCORD_BOT_TOKEN;
+  if (!botToken) return;
   const headers = {
     "Authorization": `Bot ${botToken}`,
     "Content-Type": "application/json",
@@ -1081,18 +1082,18 @@ async function refreshPanelAndProgress(env) {
     color: 0x2B2D31,
     fields: [
       {
-        name: "Slot 1 (1:00 PM IST)",
-        value: "* **Style**: 3D Blender Town-Rule (`town-rule`)\n* **Characters**: Procedural R6 Cast + Custom 3D Monsters & 6 Modular Worlds\n* **Content**: Viral \"In this town, [rule]...\" 4-act 3D animated stories\n* **Auto-Trigger**: 11:55 AM IST (06:25 UTC)",
+        name: "Slot 1 (Morning)",
+        value: "* **Style**: 3D Blender Town-Rule (`town-rule`)\n* **Characters**: Procedural R6 Cast + Custom 3D Monsters & 6 Modular Worlds\n* **Content**: Viral \"In this town, [rule]...\" 4-act 3D animated stories\n* **Auto-Trigger**: 4:00 AM IST (22:30 UTC)",
         inline: false
       },
       {
-        name: "Slot 2 (7:00 PM IST)",
-        value: "* **Style**: 3D Claude-Desk Dual Bot (`claude-desk`)\n* **Characters**: Anthropic Coral Red ClaudeBot + Pastel Pink SkepticBot\n* **Content**: Architecture breakdowns, autonomous Claude Code skills & MCP servers\n* **Auto-Trigger**: 5:55 PM IST (12:25 UTC)",
+        name: "Slot 2 (Mid-Morning)",
+        value: "* **Style**: 3D Claude-Desk Dual Bot (`claude-desk`)\n* **Characters**: Anthropic Coral Red ClaudeBot + Pastel Pink SkepticBot\n* **Content**: Architecture breakdowns, autonomous Claude Code skills & MCP servers\n* **Auto-Trigger**: 8:30 AM IST (03:00 UTC)",
         inline: false
       },
       {
-        name: "Slot 3 (9:30 PM IST)",
-        value: "* **Style**: 3D Dev-Studio Night Loft (`dev-studio`)\n* **Characters**: Navy Hoodie DevGuy + Floating Cyan MascotBot\n* **Content**: Open-source exploits, $49/mo SaaS replacements, 32k star GitHub repos\n* **Auto-Trigger**: 9:25 PM IST (15:55 UTC)",
+        name: "Slot 3 (Night)",
+        value: "* **Style**: 3D Dev-Studio Night Loft (`dev-studio`)\n* **Characters**: Navy Hoodie DevGuy + Floating Cyan MascotBot\n* **Content**: Open-source exploits, $49/mo SaaS replacements, 32k star GitHub repos\n* **Auto-Trigger**: 12:00 AM IST (18:30 UTC)",
         inline: false
       },
       {
@@ -1529,7 +1530,7 @@ function parseMetaTimestampMs(ts) {
 async function processInstagramComment(comment, env, skipReplyCheck = false) {
   const token = env.INSTAGRAM_ACCESS_TOKEN;
   const accountId = String(env.INSTAGRAM_ACCOUNT_ID || "17841434641576009");
-  const botToken = env.DISCORD_BOT_TOKEN || ["MTU2OTc0NzczNTcyMzI0OTczNQ", "GJ6qW0", "yW95EFsWYvdw6E9AHynAtA02VAso9IUKOwY37s"].join(".");
+  const botToken = env.DISCORD_BOT_TOKEN;
   const dmsChannelId = "1569750975189876858";
 
   if (!token || !comment || !comment.id) return { skipped: "missing_token_or_comment" };
@@ -2153,7 +2154,7 @@ async function buildMilestonesEmbed(env) {
 }
 
 async function sendDiscordChannelEmbed(env, channelId, embed) {
-  const botToken = env.DISCORD_BOT_TOKEN || ["MTU2OTc0NzczNTcyMzI0OTczNQ", "GJ6qW0", "yW95EFsWYvdw6E9AHynAtA02VAso9IUKOwY37s"].join(".");
+  const botToken = env.DISCORD_BOT_TOKEN;
   await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
     method: "POST",
     headers: {

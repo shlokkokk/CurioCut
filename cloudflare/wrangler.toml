@@ -4,16 +4,16 @@ account_id = "a5c80c80a089714773f34924e13e3f13"
 compatibility_date = "2024-11-01"
 preview_urls = false
 
-# 3 Daily Upload Slots (0ms Cold-Start Edge Triggers):
-# - Slot 1 (1:00 PM IST): Trigger 11:55 AM IST / 06:25 UTC (3D Blender Town-Rule; swap back to classic anytime)
-# - Slot 2 (06:30 PM IST): Trigger 04:15 PM IST / 10:45 UTC (3D Claude-Desk - Dodges Kaggle peak surge)
-# - Slot 3 (9:30 PM IST): Trigger 08:55 PM IST / 15:25 UTC (3D Dev & Mascot Studio)
+# 3 Daily Upload Slots (0ms Cold-Start Edge Triggers — Deep Global Dead-Zone Windows):
+# - Slot 1 (Blender 3D Town-Rule): 04:00 AM IST / 22:30 UTC (Deepest dead zone for GPU)
+# - Slot 2 (3D Claude-Desk):       08:30 AM IST / 03:00 UTC (US/EU off-peak, 4.5h after Slot 1)
+# - Slot 3 (3D Dev-Studio):        12:00 AM IST / 18:30 UTC (Proven 8/9 completion window)
 [triggers]
 crons = [
   "* * * * *",  # Active in IG_LOG_ONLY mode for #dms-sent logging while Zorcha handles IG replies/DMs
-  "25 6 * * *",
-  "45 10 * * *",
-  "55 15 * * *",
+  "30 22 * * *",
+  "0 3 * * *",
+  "30 18 * * *",
   "25 18 * * *"
 ]
 
