@@ -158,7 +158,7 @@ INSTAGRAM_ACCESS_TOKEN=your_instagram_token
 DISCORD_BOT_TOKEN=your_discord_bot_token
 DISCORD_APPLICATION_ID=your_discord_app_id
 ```
-Run `python authenticate_youtube.py` once to generate `youtube_token.json`.
+Run `python scripts/authenticate_youtube.py` once to generate `youtube_token.json`.
 
 </details>
 

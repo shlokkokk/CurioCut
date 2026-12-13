@@ -14,7 +14,7 @@ CLIENT_SECRET_FILE = 'client_secret.json'
 
 def get_authenticated_service():
     if not os.path.exists(TOKEN_FILE):
-        raise FileNotFoundError(f"Missing {TOKEN_FILE}! Run authenticate_youtube.py first.")
+        raise FileNotFoundError(f"Missing {TOKEN_FILE}! Run scripts/authenticate_youtube.py first.")
     
     with open(TOKEN_FILE, 'r') as f:
         token_data = json.load(f)
