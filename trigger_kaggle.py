@@ -767,6 +767,11 @@ def main():
                         gpu_requested = False
                         push_kernel(enable_gpu=False)
                         queued_start = time.time()
+                        start_t = time.time()
+                        has_alerted_2h = False
+                        has_alerted_3h = False
+                        has_alerted_4_5h = False
+                        has_alerted_stale = False
                         has_checked_gpu_boot = False
                         last_log_len = 0
                         last_log_change_t = time.time()

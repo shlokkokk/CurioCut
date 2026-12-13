@@ -115,7 +115,7 @@ def refresh_kaggle_session_cookies(user, raw_cookies):
     st_code, user_data = call_kaggle_internal("users.UsersService/GetCurrentUser", {}, cookie_header, xsrf)
     if st_code != 200 or not user_data.get("userName"):
         print(f"  [{user}] Session cookie expired or not logged in! (GetCurrentUser HTTP {st_code})")
-        return False, None, [], f"HTTP {st_code}"
+        return False, None, [], f"Expired / Signed Out (HTTP {st_code})"
 
     return True, "; ".join(f"{k}={v}" for k, v in cookie_dict.items()), changed, None
 
@@ -396,10 +396,13 @@ def main():
     if all_cancelled_runs:
         title_line = f"Queue Janitor — Cancelled {len(all_cancelled_runs)} Stuck Run{'s' if len(all_cancelled_runs) != 1 else ''}"
         color_val = 0x10B981
+        shown_runs = all_cancelled_runs[:20]
         cancel_lines = [
             f"• [**`{r['user']}`**]({r['url']})  `{r['version']}`  •  queued `{r['age']}`  →  `{r['new_status'].upper()}`"
-            for r in all_cancelled_runs
+            for r in shown_runs
         ]
+        if len(all_cancelled_runs) > 20:
+            cancel_lines.append(f"• *...and {len(all_cancelled_runs) - 20} more cancelled*")
         body = (
             f"> **Checked:** `{now_ist}`\n"
             f"> **Threshold:** `{MAX_QUEUE_HOURS:g}h`  •  **Cookies:** {cookie_summary}\n\n"
