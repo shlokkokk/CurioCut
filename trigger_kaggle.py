@@ -49,8 +49,41 @@ def load_kaggle_pool():
         pool = [{"user": u1, "token": t1}]
     return pool
 
+def get_account_live_status(user, token):
+    """Fetches current Kaggle kernel status string (lowercase) for an account."""
+    try:
+        req_st = urllib.request.Request(
+            f"https://www.kaggle.com/api/v1/kernels/status?userName={user}&kernelSlug=curiocut-gpu-engine",
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "kaggle-api/v1.6.14"}
+        )
+        with urllib.request.urlopen(req_st, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return (data.get("status") or "unknown").lower()
+    except Exception:
+        return "unknown"
+
+
+def prioritize_kaggle_pool(ordered_pool):
+    """Reorders the daily-rotated pool so IDLE accounts are tried before QUEUED/RUNNING ones."""
+    if not ordered_pool or len(ordered_pool) <= 1:
+        return ordered_pool
+    idle, queued, running = [], [], []
+    for acc in ordered_pool:
+        st = get_account_live_status(acc["user"], acc["token"])
+        if st == "running":
+            running.append(acc)
+        elif st == "queued":
+            queued.append(acc)
+        else:
+            idle.append(acc)
+    smart = idle + queued + running
+    print(f"[SMART POOL] Idle={[a['user'] for a in idle]} Queued={[a['user'] for a in queued]} Running={[a['user'] for a in running]}")
+    print(f"[SMART POOL] Final Dispatch Order: {[a['user'] for a in smart]}")
+    return smart
+
+
 def load_daily_ordered_pool():
-    """Loads all accounts and cyclically rotates the active pool based on the day of the year."""
+    """Loads all accounts, rotates by day of year, and prioritizes idle accounts first."""
     raw_pool = load_kaggle_pool()
     if not raw_pool:
         return raw_pool
@@ -59,8 +92,7 @@ def load_daily_ordered_pool():
     day_offset = day_num % len(raw_pool)
     ordered = raw_pool[day_offset:] + raw_pool[:day_offset]
     print(f"[ROUND-ROBIN POOL] Day {day_num} of year -> Daily Lead: '{ordered[0]['user']}'")
-    print(f"[ROUND-ROBIN POOL] Circular Failover Order: {[a['user'] for a in ordered]}")
-    return ordered
+    return prioritize_kaggle_pool(ordered)
 
 KAGGLE_POOL = load_daily_ordered_pool()
 current_account_idx = 0
@@ -185,11 +217,74 @@ os.environ["DISCORD_WEBHOOK_LIVE_PROGRESS"] = {repr(secrets_to_pass["DISCORD_WEB
     full_worker_code = injected_header + worker_code
     return full_worker_code
 
+def cancel_queued_sessions_for_account(user, token, reason="cleanup"):
+    """Cancels any queued curiocut-gpu-engine batch sessions for `user` using KAGGLE_COOKIES_JSON."""
+    live_st = get_account_live_status(user, token)
+    if live_st == "running":
+        print(f"  [QUEUE CLEANUP] Skipping cancel on {user}: kernel is currently RUNNING.")
+        return 0
+
+    raw_cookies_env = os.environ.get("KAGGLE_COOKIES_JSON", "").strip()
+    if not raw_cookies_env:
+        return 0
+    try:
+        cookies_map = json.loads(raw_cookies_env)
+    except Exception:
+        return 0
+    raw_c = cookies_map.get(user)
+    if not raw_c:
+        return 0
+
+    try:
+        from kaggle_queue_janitor import parse_cookie_dict, format_cookie_header_and_xsrf, call_kaggle_internal
+    except Exception as e:
+        print(f"  [QUEUE CLEANUP] Could not import janitor helpers: {e}")
+        return 0
+
+    cookie_dict = parse_cookie_dict(raw_c)
+    cookie_header, xsrf = format_cookie_header_and_xsrf(cookie_dict)
+    if not cookie_header or not xsrf:
+        return 0
+
+    sess_code, sess_data = call_kaggle_internal("kernels.KernelsService/ListKernelSessions", {}, cookie_header, xsrf)
+    if sess_code != 200:
+        return 0
+
+    sessions = [
+        s for s in (sess_data.get("sessions") or [])
+        if (s.get("type") or "").upper() == "BATCH"
+        and "curiocut" in (s.get("title") or "").lower()
+    ]
+    if not sessions:
+        return 0
+
+    cancelled = 0
+    for s in sessions:
+        if get_account_live_status(user, token) == "running":
+            break
+        run_id = s.get("kernelRunId")
+        ver_num = s.get("versionNumber")
+        c_code, _ = call_kaggle_internal(
+            "kernels.KernelsService/CancelKernelSession",
+            {"kernelSessionId": run_id},
+            cookie_header,
+            xsrf,
+        )
+        if c_code == 200:
+            cancelled += 1
+            print(f"  [QUEUE CLEANUP] Cancelled queued v{ver_num} (runId={run_id}) on {user} ({reason}).")
+    if cancelled:
+        time.sleep(3)
+    return cancelled
+
+
 def push_kernel(enable_gpu=True):
     global latest_kernel_url, run_message_id, run_version, current_account_idx
     acc = get_current_account()
     user = acc["user"]
     token = acc["token"]
+    if get_account_live_status(user, token) == "queued":
+        cancel_queued_sessions_for_account(user, token, reason="pre-push cleanup")
     prepare_worker_payload()
     mode_str = "NVIDIA Tesla T4 GPU (16 GB VRAM)" if enable_gpu else "CPU (4-Core / High-Speed)"
     print(f"\nDispatching kernel: {user}/{KERNEL_SLUG} [{mode_str}] (Account {current_account_idx + 1}/{len(KAGGLE_POOL)}: {user})...")
@@ -641,7 +736,8 @@ def main():
                 if gpu_requested and st == "queued" and (time.time() - queued_start) > 1800:
                     if current_account_idx + 1 < len(KAGGLE_POOL):
                         next_user = KAGGLE_POOL[current_account_idx + 1]["user"]
-                        print(f"\n[QUEUE DELAY] GPU queue reached 30m on {user}. Shifting to standby account {next_user}...")
+                        print(f"\n[QUEUE DELAY] GPU queue reached 30m on {user}. Cancelling queued run & shifting to {next_user}...")
+                        cancel_queued_sessions_for_account(user, token, reason="30m GPU timeout -> rotate")
                         notify_account_failover(user, next_user, "GPU queue 30-minute wait ceiling reached")
                         current_account_idx += 1
                         push_kernel(enable_gpu=True)
@@ -657,12 +753,13 @@ def main():
                         latest_worker_log = ""
                         continue
                     else:
-                        print("\n[WARNING] All GPU accounts in pool queued. Falling back to Cloud Compute...")
+                        print("\n[WARNING] All GPU accounts in pool queued. Cancelling queued GPU run & falling back to Cloud Compute...")
+                        cancel_queued_sessions_for_account(user, token, reason="30m GPU timeout -> CPU fallback")
                         try:
                             from discord_notifier import notify_alert
                             notify_alert(
                                 title="All GPU Queues Congested - Fallback Activated",
-                                details="All accounts in the GPU pool reached 30m queue wait ceiling. Falling back to CPU mode (4-Core / High-Speed).",
+                                details="All accounts in the GPU pool reached 30m queue wait ceiling. Cancelled queued GPU run and falling back to CPU mode (4-Core / High-Speed).",
                                 severity="warning"
                             )
                         except Exception:

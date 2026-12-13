@@ -297,7 +297,7 @@ def upload_reel(video_source, caption="New Short by CurioCut", ig_user_id=None, 
 
     # Step 3: Poll Container Status until FINISHED
     status_url = f"{GRAPH_API_BASE}/{container_id}?fields=status_code,status&access_token={access_token}"
-    max_checks = 40  # up to ~3.5 minutes
+    max_checks = 120  # up to ~10 minutes
     ready = False
     for i in range(max_checks):
         time.sleep(5)
