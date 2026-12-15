@@ -247,6 +247,24 @@ def post_first_comment(media_id, comment_text, access_token):
                 print(f"  First comment note: {e}")
     return False
 
+def _wait_for_container(container_id, access_token, max_checks=120):
+    """Polls an Instagram Reels container until FINISHED, raising on ERROR/EXPIRED/timeout."""
+    print(f"Container created (ID: {container_id}). Waiting for Meta video processing...")
+    status_url = f"{GRAPH_API_BASE}/{container_id}?fields=status_code,status&access_token={access_token}"
+    for i in range(max_checks):
+        time.sleep(5)
+        check = _api_request(status_url, method="GET")
+        status_code = check.get("status_code")
+        print(f"  Status check [{i+1}/{max_checks}]: {status_code} ({check.get('status', '')})")
+        if status_code == "FINISHED":
+            return True
+        if status_code == "ERROR":
+            raise RuntimeError(f"Meta failed to process Reel video: {check}")
+        if status_code == "EXPIRED":
+            raise RuntimeError(f"Meta upload container expired: {check}")
+    raise TimeoutError("Meta took too long to process video. Upload timed out.")
+
+
 def upload_reel(video_source, caption="New Short by CurioCut", ig_user_id=None, access_token=None, metadata=None, first_comment=None):
     """Full workflow to publish a Reel on Instagram.
     video_source can be either a public HTTPS URL or a local path to an MP4.
@@ -265,20 +283,20 @@ def upload_reel(video_source, caption="New Short by CurioCut", ig_user_id=None, 
     print(f"Account ID: {ig_user_id}")
     print(f"Caption: {caption[:50]}...")
 
-    # Step 1 & 2: Prefer Meta direct resumable upload for local MP4s; fallback to temp-host URL
+    # Step 1-3: Prefer Meta direct resumable upload for local MP4s; if either upload or
+    # Meta processing fails (e.g. error 2207085), automatically fall back to temp-host URL.
+    is_remote_url = str(video_source).startswith(("http://", "https://"))
     container_id = None
-    if not (str(video_source).startswith("http://") or str(video_source).startswith("https://")):
+    if not is_remote_url:
         try:
-            container_id = upload_resumable_to_meta(video_source, ig_user_id, access_token, caption)
+            cid = upload_resumable_to_meta(video_source, ig_user_id, access_token, caption)
+            _wait_for_container(cid, access_token)
+            container_id = cid
         except Exception as res_err:
-            print(f"  Direct Meta resumable upload note: {res_err}. Falling back to temp host...")
+            print(f"  Direct Meta resumable upload/processing failed: {res_err}. Falling back to temp host...")
 
     if not container_id:
-        if str(video_source).startswith("http://") or str(video_source).startswith("https://"):
-            video_url = str(video_source)
-        else:
-            video_url = upload_to_temp_host(video_source)
-
+        video_url = str(video_source) if is_remote_url else upload_to_temp_host(video_source)
         print("Creating Instagram Reels media container...")
         container_endpoint = f"{GRAPH_API_BASE}/{ig_user_id}/media"
         container_payload = {
@@ -287,34 +305,11 @@ def upload_reel(video_source, caption="New Short by CurioCut", ig_user_id=None, 
             "caption": caption,
             "access_token": access_token
         }
-
         container_resp = _api_request(container_endpoint, method="POST", data=container_payload)
         container_id = container_resp.get("id")
         if not container_id:
             raise RuntimeError(f"Failed to create Instagram container: {container_resp}")
-
-    print(f"Container created (ID: {container_id}). Waiting for Meta video processing...")
-
-    # Step 3: Poll Container Status until FINISHED
-    status_url = f"{GRAPH_API_BASE}/{container_id}?fields=status_code,status&access_token={access_token}"
-    max_checks = 120  # up to ~10 minutes
-    ready = False
-    for i in range(max_checks):
-        time.sleep(5)
-        check = _api_request(status_url, method="GET")
-        status_code = check.get("status_code")
-        print(f"  Status check [{i+1}/{max_checks}]: {status_code} ({check.get('status', '')})")
-
-        if status_code == "FINISHED":
-            ready = True
-            break
-        elif status_code == "ERROR":
-            raise RuntimeError(f"Meta failed to process Reel video: {check}")
-        elif status_code == "EXPIRED":
-            raise RuntimeError(f"Meta upload container expired: {check}")
-
-    if not ready:
-        raise TimeoutError("Meta took too long to process video. Upload timed out.")
+        _wait_for_container(container_id, access_token)
 
     # Step 4: Publish Reel
     print("Publishing Reel to Instagram feed...")
