@@ -158,10 +158,14 @@ def upload_resumable_to_meta(video_path, ig_user_id, access_token, caption):
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=240) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        if not res.get("success", True) and "debug_info" in res:
-            raise RuntimeError(f"Meta rupload error: {res}")
+    try:
+        with urllib.request.urlopen(req, timeout=240) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            if not res.get("success", True) and "debug_info" in res:
+                raise RuntimeError(f"Meta rupload error: {res}")
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Meta rupload HTTP {e.code}: {err_body}")
     return container_id
 
 def register_reel_edge(media_id, metadata=None, caption="", permalink=""):
